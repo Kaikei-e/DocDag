@@ -57,6 +57,20 @@ func IsDocumentLink(target string) bool {
 	return documentLink.MatchString(path.Base(file))
 }
 
+// IsDocumentLink reports whether a Markdown link target names a managed
+// document file under this configuration. Without a custom id pattern or
+// declared kinds, it matches the default package-level ADR document link shape.
+func (c Config) IsDocumentLink(target string) bool {
+	if !c.Multikind() && c.ID == "" {
+		return IsDocumentLink(target)
+	}
+	file, _, _ := strings.Cut(strings.TrimSpace(target), "#")
+	if file == "" {
+		return false
+	}
+	return c.Normalizer().MatchesFilename(path.Base(file))
+}
+
 // IsReference reports whether a body link target is an identity reference under
 // references.pattern.
 func (c Config) IsReference(target string) bool {
@@ -292,12 +306,25 @@ func (c Config) KindNormalizer(name string) IDNormalizer {
 	return PatternNormalizer{Pattern: pattern}
 }
 
+// singleKindNormalizer returns the identifier normalizer for a single-kind
+// corpus: the declared id pattern when present, or the digit-run rules.
+func (c Config) singleKindNormalizer() IDNormalizer {
+	if c.ID == "" {
+		return ADRNormalizer{Pad: c.IDWidth}
+	}
+	pattern, err := IDPattern(c.ID)
+	if err != nil {
+		return ADRNormalizer{Pad: c.IDWidth}
+	}
+	return PatternNormalizer{Pattern: pattern}
+}
+
 // Normalizer returns the identifier normalizer for this configuration: the
-// digit-run rules of a single-kind corpus, or every kind's rules in sorted kind
-// order when the configuration declares kinds.
+// single-kind rules (declared id pattern or digit-run rules), or every kind's
+// rules in sorted kind order when the configuration declares kinds.
 func (c Config) Normalizer() IDNormalizer {
 	if !c.Multikind() {
-		return ADRNormalizer{Pad: c.IDWidth}
+		return c.singleKindNormalizer()
 	}
 	return c.unionNormalizer(nil)
 }
@@ -312,7 +339,7 @@ func (c Config) Normalizer() IDNormalizer {
 // kind is in kinds (or all IDs in single-kind corpora).
 func (c Config) EndpointNormalizer(kinds []string) IDNormalizer {
 	if !c.Multikind() {
-		return ADRNormalizer{Pad: c.IDWidth}
+		return c.singleKindNormalizer()
 	}
 	return c.unionNormalizer(kinds)
 }
@@ -348,11 +375,10 @@ func (c Config) unionNormalizer(preferred []string) UnionNormalizer {
 }
 
 // IDShaped reports whether a reference names an identity under this
-// configuration: the digit-run shape of a single-kind corpus, or a shape one of
-// the declared kinds accepts. It is the question "could this ever name a
-// document", which is what separates an invalid_ref from a dangling one.
+// configuration: the digit-run shape of a default single-kind corpus, the
+// declared top-level id pattern, or a shape one of the declared kinds accepts.
 func (c Config) IDShaped(ref string) bool {
-	if !c.Multikind() {
+	if !c.Multikind() && c.ID == "" {
 		return IDShaped(ref)
 	}
 	_, ok := c.Normalizer().Normalize(ref)

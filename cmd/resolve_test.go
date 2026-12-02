@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Kaikei-e/DocDag/internal/graph"
 	"github.com/Kaikei-e/DocDag/internal/render"
 	"github.com/Kaikei-e/DocDag/model"
 )
@@ -200,11 +199,7 @@ func TestResolveWithPendingSuccessor(t *testing.T) {
 	t.Run("json output includes pending list", func(t *testing.T) {
 		got := run(t, "resolve", "0001", "--format", "json", "--dir", dir)
 		assertExit(t, got, 0)
-		type resolveRecordJSON struct {
-			render.Record
-			Pending []graph.PendingSuccessor `json:"pending"`
-		}
-		records := decodeJSON[[]resolveRecordJSON](t, got.stdout)
+		records := decodeJSON[[]render.Record](t, got.stdout)
 		if len(records) != 1 {
 			t.Fatalf("records = %+v, want one record", records)
 		}
@@ -287,4 +282,118 @@ func TestQueryBindingAgreesWithResolveOnNonBindingSuccessors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveEnvelope(t *testing.T) {
+	dir := gitRepo(t, map[string]string{
+		"docs/adr/0001-first.md":  "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+		"docs/adr/0002-second.md": "---\ntitle: Second\nstatus: proposed\nsupersedes:\n  - 0001\ndate: 2025-02-01\n---\n\n# Second\n",
+	})
+	t.Chdir(dir)
+
+	t.Run("default json output remains a bare array", func(t *testing.T) {
+		bare := run(t, "resolve", "0001", "--format", "json", "--as-of", "2026-12-02")
+		assertExit(t, bare, 0)
+		if !strings.HasPrefix(strings.TrimSpace(bare.stdout), "[") {
+			t.Fatalf("default json = %s, want bare JSON array", bare.stdout)
+		}
+
+		wrapped := run(t, "resolve", "0001", "--format", "json", "--envelope", "--as-of", "2026-12-02", "--at", "HEAD")
+		assertExit(t, wrapped, 0)
+		env := decodeJSON[render.RecordsEnvelope](t, wrapped.stdout)
+		if env.SchemaVersion != render.RecordsSchemaVersion {
+			t.Errorf("schema_version = %d, want %d", env.SchemaVersion, render.RecordsSchemaVersion)
+		}
+		if env.PresetVersion == 0 || env.AsOf != "2026-12-02" || env.At != "HEAD" {
+			t.Errorf("header = %+v, want preset_version>0, as_of=2026-12-02, at=HEAD", env)
+		}
+		bareRecords := decodeJSON[[]render.Record](t, bare.stdout)
+		if len(env.Results) != len(bareRecords) || len(env.Results) != 1 || env.Results[0].ID != "0001" || len(env.Results[0].Pending) != 1 {
+			t.Errorf("results = %+v, bare = %+v", env.Results, bareRecords)
+		}
+	})
+
+	t.Run("envelope without format json exits 2", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"resolve", "0001", "--envelope"},
+			{"resolve", "0001", "--format", "text", "--envelope"},
+		} {
+			got := run(t, args...)
+			assertExit(t, got, 2)
+			if !strings.Contains(got.stderr, "--envelope requires --format json") {
+				t.Errorf("stderr = %q, want usage message", got.stderr)
+			}
+		}
+	})
+}
+
+func TestResolveAgreesWithQueryBindingForCustomProjectionAndPeriods(t *testing.T) {
+	t.Run("custom binding projection", func(t *testing.T) {
+		dir := writeDocs(t, map[string]string{
+			"docdag.yaml": strings.Join([]string{
+				"fields:",
+				"  tier: {}",
+				"projections:",
+				"  - name: prod_binding",
+				"    when:",
+				"      attr:",
+				"        status: {eq: accepted}",
+				"        tier: {eq: prod}",
+				"      not:",
+				"        via_inbound:",
+				"          edge: supersedes",
+				"          attr:",
+				"            status: {eq: accepted}",
+				"            tier: {eq: prod}",
+				"binding: prod_binding",
+			}, "\n") + "\n",
+			"docs/adr/0001-base.md":    "---\ntitle: Base\nstatus: accepted\ntier: prod\ndate: 2026-01-01\n---\n\n# Base\n",
+			"docs/adr/0002-staging.md": "---\ntitle: Staging\nstatus: accepted\ntier: staging\nsupersedes:\n  - 0001\ndate: 2026-02-01\n---\n\n# Staging\n",
+		})
+		t.Chdir(dir)
+
+		qGot := run(t, "query", "--binding")
+		assertExit(t, qGot, 0)
+		assertLines(t, "query --binding", lines(qGot.stdout), []string{"0001"})
+
+		rGot := run(t, "resolve", "0001")
+		assertExit(t, rGot, 0)
+		assertLines(t, "resolve 0001", lines(rGot.stdout), []string{"0001"})
+		wantNote := "note: 0002 supersedes 0001 but is accepted; not yet binding"
+		if !strings.Contains(rGot.stderr, wantNote) {
+			t.Errorf("stderr = %q, want note %q", rGot.stderr, wantNote)
+		}
+	})
+
+	t.Run("out-of-force successor at as-of", func(t *testing.T) {
+		dir := writeDocs(t, map[string]string{
+			"docdag.yaml":             "period:\n  from: date\n",
+			"docs/adr/0001-base.md":   "---\ntitle: Base\nstatus: accepted\ndate: 2026-01-01\n---\n\n# Base\n",
+			"docs/adr/0002-future.md": "---\ntitle: Future\nstatus: accepted\nsupersedes:\n  - 0001\ndate: 2027-01-01\n---\n\n# Future\n",
+		})
+		t.Chdir(dir)
+
+		qBefore := run(t, "query", "--binding", "--as-of", "2026-06-01")
+		assertExit(t, qBefore, 0)
+		assertLines(t, "query --binding before", lines(qBefore.stdout), []string{"0001"})
+
+		rBefore := run(t, "resolve", "0001", "--as-of", "2026-06-01")
+		assertExit(t, rBefore, 0)
+		assertLines(t, "resolve before", lines(rBefore.stdout), []string{"0001"})
+		wantNote := "note: 0002 supersedes 0001 but is not in force; not yet binding"
+		if !strings.Contains(rBefore.stderr, wantNote) {
+			t.Errorf("stderr = %q, want note %q", rBefore.stderr, wantNote)
+		}
+
+		qAfter := run(t, "query", "--binding", "--as-of", "2027-06-01")
+		assertExit(t, qAfter, 0)
+		assertLines(t, "query --binding after", lines(qAfter.stdout), []string{"0002"})
+
+		rAfter := run(t, "resolve", "0001", "--as-of", "2027-06-01")
+		assertExit(t, rAfter, 0)
+		assertLines(t, "resolve after", lines(rAfter.stdout), []string{"0002"})
+		if rAfter.stderr != "" {
+			t.Errorf("stderr after = %q, want empty", rAfter.stderr)
+		}
+	})
 }

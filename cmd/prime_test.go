@@ -56,14 +56,16 @@ func TestPrimeADRPassing(t *testing.T) {
 			"docdag validate: OK: 2 docs, 1 typed edges, no cycles",
 			"corpus: docs/adr (preset: adr, 2 docs, 1 binding)",
 			"edges: depends-on, supersedes",
-			"Prefer docdag over Glob/Grep/Read on managed docs",
+			"Prefer docdag over Glob/Grep/Read on managed docs (and avoid shell grep/sed/cat/head):",
 			"  docdag context <ref> (e.g. docdag context 0002)",
+			"  docdag context <ref> --section Consequences  # full section (tables/lists)",
 			"  docdag query --binding --fields id,title,status",
 			"  docdag resolve <ref> --fields id,title,status",
 			"  docdag query <ref> --ancestors --fields id,title,status",
 			`  docdag new "<title>" [--supersedes <ref>]`,
 			"  docdag validate --touching <path>",
 			"  docdag diff origin/main",
+			"Before adding depends-on/supersedes edges, run docdag context <id> for each target — never link by title alone.",
 		} {
 			if !strings.Contains(got.stdout, want) {
 				t.Errorf("stdout missing %q\ngot:\n%s", want, got.stdout)
@@ -215,6 +217,7 @@ sections:
 	for _, want := range []string{
 		"fields: affected_services, tags",
 		"required sections: Context, Decision",
+		"  docdag context <ref> --section Context  # full section (tables/lists)",
 		"  docdag query --binding --where affected_services=contains:<val> --fields id,title,affected_services",
 	} {
 		if !strings.Contains(got.stdout, want) {
@@ -358,6 +361,9 @@ func TestPrimeHint(t *testing.T) {
 			if !strings.Contains(got.stdout, "Managed DocDag document: run 'docdag context docs/adr/") {
 				t.Errorf("hint(%q) stdout = %q", path, got.stdout)
 			}
+			if !strings.Contains(got.stdout, "--section Consequences") {
+				t.Errorf("hint(%q) missing --section guidance: %q", path, got.stdout)
+			}
 			if !strings.Contains(got.stdout, "--where tags=contains:<val>") {
 				t.Errorf("hint(%q) missing declared field filter tip: %q", path, got.stdout)
 			}
@@ -382,6 +388,9 @@ func TestPrimeHint(t *testing.T) {
 			got := execPrime(t, "--if-present", "--hint", tc.hint, "--format", "json")
 			assertExit(t, got, 0)
 			h := decodeJSON[render.PrimeHint](t, got.stdout)
+			if h.SchemaVersion != render.PrimeHintSchemaVersion {
+				t.Errorf("hint(%q) schema_version = %d, want %d", tc.hint, h.SchemaVersion, render.PrimeHintSchemaVersion)
+			}
 			if !h.Managed || h.Kind != "dir" || h.Path != tc.wantPath {
 				t.Errorf("hint(%q) = %+v, want managed=true kind=dir path=%q", tc.hint, h, tc.wantPath)
 			}
@@ -394,6 +403,9 @@ func TestPrimeHint(t *testing.T) {
 		gotFileJSON := execPrime(t, "--if-present", "--hint", "docs/adr/0001-first.md", "--format", "json")
 		assertExit(t, gotFileJSON, 0)
 		hf := decodeJSON[render.PrimeHint](t, gotFileJSON.stdout)
+		if hf.SchemaVersion != render.PrimeHintSchemaVersion {
+			t.Errorf("file json schema_version = %d, want %d", hf.SchemaVersion, render.PrimeHintSchemaVersion)
+		}
 		if !hf.Managed || hf.Kind != "file" || hf.Path != "docs/adr/0001-first.md" {
 			t.Errorf("file json = %+v", hf)
 		}
@@ -454,6 +466,14 @@ func TestPrimeHint(t *testing.T) {
 				t.Errorf("spec hint(%q) = %+v", g, h)
 			}
 		}
+
+		for _, exempt := range []string{"spec/clauses/README.md", "spec/clauses/template.md", "spec/clauses/_draft.md"} {
+			got := execPrime(t, "--if-present", "--hint", exempt)
+			assertExit(t, got, 0)
+			if got.stdout != "" || got.stderr != "" {
+				t.Errorf("spec hint(%q) got stdout=%q stderr=%q, want silence", exempt, got.stdout, got.stderr)
+			}
+		}
 	})
 
 	t.Run("hint without corpus respects --if-present and fails closed on broken config", func(t *testing.T) {
@@ -465,6 +485,197 @@ func TestPrimeHint(t *testing.T) {
 		broken := writeDocs(t, map[string]string{"docdag.yaml": "edges: 3\n", "README.md": "# x\n"})
 		t.Chdir(broken)
 		assertExit(t, execPrime(t, "--if-present", "--hint", "README.md"), 3)
+	})
+}
+
+func TestPrimeHintCommand(t *testing.T) {
+	t.Run("adr corpus detects shell reads, searches, frontmatter probes, loops, and cd", func(t *testing.T) {
+		dir := writeDocs(t, map[string]string{
+			"docdag.yaml":               "preset: adr\ndir: docs/ADR\nfields:\n  tags:\n    type: list\nsections:\n  required: [\"コンテキスト\", \"決定\", \"影響とトレードオフ|帰結\"]\n",
+			"docs/ADR/000979-budget.md": "---\ntitle: Budget\nstatus: accepted\ndate: 2026-01-01\n---\n\n# 000979\n",
+			"docs/ADR/000998-errors.md": "---\ntitle: Errors\nstatus: accepted\ndate: 2026-01-02\n---\n\n# 000998\n",
+			"docs/ADR/README.md":        "# ADRs\n",
+			"README.md":                 "# Root\n",
+			"cmd/main.go":               "package main\n",
+		})
+		t.Chdir(dir)
+
+		for _, tc := range []struct {
+			name     string
+			command  string
+			wantCmd  string
+			wantKind string
+			wantSub  []string
+		}{
+			{
+				name:     "grep on managed file",
+				command:  `grep -n "E001" docs/ADR/000979-budget.md`,
+				wantCmd:  "grep",
+				wantKind: "file",
+				wantSub:  []string{"docdag context docs/ADR/000979-budget.md", "--section 影響とトレードオフ", "--where tags=contains:<val>"},
+			},
+			{
+				name:     "grep with -ne flag on managed file",
+				command:  `grep -ne "E001" docs/ADR/000979-budget.md`,
+				wantCmd:  "grep",
+				wantKind: "file",
+				wantSub:  []string{"docdag context docs/ADR/000979-budget.md"},
+			},
+			{
+				name:     "rg on managed directory",
+				command:  `rg "exception" docs/ADR/`,
+				wantCmd:  "rg",
+				wantKind: "dir",
+				wantSub:  []string{"docdag query --binding --fields id,title,status", "--section 影響とトレードオフ"},
+			},
+			{
+				name:     "rg with glob flag targeting managed dir",
+				command:  `rg -g 'docs/ADR/*.md' "exception"`,
+				wantCmd:  "rg",
+				wantKind: "dir",
+				wantSub:  []string{"docdag query --binding --fields id,title,status"},
+			},
+			{
+				name:     "sed reading frontmatter",
+				command:  `sed -n '1,20p' docs/ADR/000979-budget.md`,
+				wantCmd:  "sed",
+				wantKind: "file",
+				wantSub:  []string{"docdag query --binding --fields id,title,status", "docdag stats --fields", "--section 影響とトレードオフ"},
+			},
+			{
+				name:     "head reading multiple files",
+				command:  `head -n 15 docs/ADR/000979-budget.md docs/ADR/000998-errors.md`,
+				wantCmd:  "head",
+				wantKind: "file",
+				wantSub:  []string{"docdag stats --fields", "docdag query --binding --fields id,title,status"},
+			},
+			{
+				name:     "for loop with sed over managed glob",
+				command:  `for f in docs/ADR/0009*.md; do sed -n '1,15p' "$f"; done`,
+				wantCmd:  "sed",
+				wantKind: "dir",
+				wantSub:  []string{"docdag query --binding --fields id,title,status", "docdag stats --fields"},
+			},
+			{
+				name:     "cat on managed file piped to head",
+				command:  `cat docs/ADR/000998-errors.md | head -n 40`,
+				wantCmd:  "cat",
+				wantKind: "file",
+				wantSub:  []string{"docdag context docs/ADR/000998-errors.md", "--section 影響とトレードオフ"},
+			},
+			{
+				name:     "cd into managed dir then cat",
+				command:  `cd docs/ADR && cat 000979-budget.md`,
+				wantCmd:  "cat",
+				wantKind: "file",
+				wantSub:  []string{"docdag context docs/ADR/000979-budget.md"},
+			},
+			{
+				name:     "cd into managed dir then ls",
+				command:  `cd docs/ADR && ls -la`,
+				wantCmd:  "ls",
+				wantKind: "dir",
+				wantSub:  []string{"docdag query --binding --fields id,title,status", "docdag stats"},
+			},
+			{
+				name:     "find on managed dir",
+				command:  `find docs/ADR -name '*.md'`,
+				wantCmd:  "find",
+				wantKind: "dir",
+				wantSub:  []string{"docdag query --binding --fields id,title,status"},
+			},
+			{
+				name:     "input redirection into cat",
+				command:  `cat < docs/ADR/000979-budget.md`,
+				wantCmd:  "cat",
+				wantKind: "file",
+				wantSub:  []string{"docdag context docs/ADR/000979-budget.md"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := execPrime(t, "--if-present", "--hint-command", tc.command, "--format", "json")
+				assertExit(t, got, 0)
+				h := decodeJSON[render.PrimeHint](t, got.stdout)
+				if h.SchemaVersion != render.PrimeHintSchemaVersion {
+					t.Errorf("hint(%q) schema_version = %d, want %d", tc.command, h.SchemaVersion, render.PrimeHintSchemaVersion)
+				}
+				if !h.Managed || h.Kind != tc.wantKind || h.Command != tc.wantCmd {
+					t.Errorf("hint(%q) = %+v, want managed=true kind=%q cmd=%q", tc.command, h, tc.wantKind, tc.wantCmd)
+				}
+				for _, want := range tc.wantSub {
+					if !strings.Contains(h.Hint, want) {
+						t.Errorf("hint(%q) text = %q, want %q", tc.command, h.Hint, want)
+					}
+				}
+			})
+		}
+
+		// Silent non-matches: docdag itself, git commands, in-place edits, redirects, unrelated/exempt files, repo-wide scans.
+		for _, silent := range []string{
+			`docdag context docs/ADR/000979-budget.md`,
+			`docdag query --binding --fields id,title,status | grep budget`,
+			`docdag context 000979 | head -n 20`,
+			`git diff docs/ADR/000979-budget.md`,
+			`git log -p docs/ADR/`,
+			`git grep "budget" docs/ADR`,
+			`sed -i 's/proposed/accepted/' docs/ADR/000979-budget.md`,
+			`sed -i.bak 's/proposed/accepted/' docs/ADR/000979-budget.md`,
+			`cat > docs/ADR/000999-new.md <<'EOF'`,
+			`grep "foo" README.md`,
+			`grep "foo" docs/ADR/README.md`,
+			`grep -r "foo" .`,
+			`grep "a|b" cmd/main.go`,
+			`go test ./...`,
+			``,
+		} {
+			got := execPrime(t, "--if-present", "--hint-command", silent)
+			assertExit(t, got, 0)
+			if got.stdout != "" || got.stderr != "" {
+				t.Errorf("hint-command(%q) got stdout=%q stderr=%q, want silence", silent, got.stdout, got.stderr)
+			}
+		}
+	})
+
+	t.Run("spec corpus resolves patterned ID from shell command", func(t *testing.T) {
+		dir := writeDocs(t, map[string]string{
+			"docdag.yaml":              "preset: spec\n",
+			"spec/clauses/UZ-V-001.md": "---\ntitle: Evidence\nkind: clause\nmodality: MUST\nstatus: accepted\n---\n",
+		})
+		t.Chdir(dir)
+
+		got := execPrime(t, "--if-present", "--hint-command", `grep MUST spec/clauses/UZ-V-001.md`)
+		assertExit(t, got, 0)
+		if !strings.Contains(got.stdout, "docdag context UZ-V-001") {
+			t.Errorf("spec hint-command = %q, want docdag context UZ-V-001", got.stdout)
+		}
+
+		for _, silent := range []string{
+			`cat spec/clauses/README.md`,
+			`cd spec/clauses && cat README.md`,
+			`grep MUST spec/clauses/README.md`,
+		} {
+			got := execPrime(t, "--if-present", "--hint-command", silent)
+			assertExit(t, got, 0)
+			if got.stdout != "" || got.stderr != "" {
+				t.Errorf("spec hint-command(%q) got stdout=%q stderr=%q, want silence", silent, got.stdout, got.stderr)
+			}
+		}
+	})
+
+	t.Run("mutual exclusion and fail-closed config", func(t *testing.T) {
+		dir := writeDocs(t, map[string]string{
+			"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+		})
+		t.Chdir(dir)
+		assertExit(t, execPrime(t, "--hint", "docs/adr", "--hint-command", "ls docs/adr"), 2)
+
+		empty := t.TempDir()
+		t.Chdir(empty)
+		assertExit(t, execPrime(t, "--if-present", "--hint-command", "ls docs/adr"), 0)
+
+		broken := writeDocs(t, map[string]string{"docdag.yaml": "edges: 3\n"})
+		t.Chdir(broken)
+		assertExit(t, execPrime(t, "--if-present", "--hint-command", "ls docs/adr"), 3)
 	})
 }
 

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Kaikei-e/DocDag/config"
 	"github.com/Kaikei-e/DocDag/internal/graph"
@@ -26,10 +28,10 @@ const (
 	DefaultSection = "Decision"
 )
 
-// charsPerToken is the tokens-per-character approximation the budget counts in.
+// unitsPerToken is the width-units-per-token approximation the budget counts in.
 // It is deliberately crude: the budget bounds how much prose a reader is handed,
 // not what a particular tokenizer would charge for it.
-const charsPerToken = 4
+const unitsPerToken = 4
 
 // Options parameterise a brief. A Budget of zero or less is unbounded; a Depth
 // of zero reports the reference and its resolution alone.
@@ -49,20 +51,24 @@ type Options struct {
 	At      string
 }
 
-// Entry is one document in a brief. Excerpt is the first paragraph of the
-// requested section (or DefaultExcerpt when Section is empty), empty when the
-// document has no matching content or when the budget left no room for it.
+// Entry is one document in a brief. Excerpt is DefaultExcerpt when Section is
+// empty; when Section is explicit, the queried reference carries FullSection
+// (paragraphs, tables, lists, and code blocks up to the next same-or-higher
+// heading) while neighbours carry the first paragraph of Section. Excerpt is
+// empty when the document has no matching content or when the budget left no
+// room for it.
 // Relation names why a document is in the brief and is written only in the
 // related group, where the walk that found it is not the answer: a clause and
 // its exception are one hop apart the same way a clause and its subject are,
 // and which of the two a reader is looking at matters.
 type Entry struct {
-	ID       model.ID `json:"id"`
-	Title    string   `json:"title"`
-	Status   string   `json:"status"`
-	Path     string   `json:"path"`
-	Relation string   `json:"relation,omitempty"`
-	Excerpt  string   `json:"excerpt,omitempty"`
+	ID        model.ID `json:"id"`
+	Title     string   `json:"title"`
+	Status    string   `json:"status"`
+	Path      string   `json:"path"`
+	Relation  string   `json:"relation,omitempty"`
+	Excerpt   string   `json:"excerpt,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
 }
 
 // Line is the one-line form of an entry: what a reader is left with when the
@@ -156,7 +162,7 @@ func Build(g *model.Graph, cfg config.Config, id model.ID, opts Options) (*Brief
 		Ancestors:     []Entry{},
 		Descendants:   []Entry{},
 	}
-	ref, err := entry(g, opts.Section, id)
+	ref, err := entry(g, opts.Section, true, id)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +196,7 @@ func Build(g *model.Graph, cfg config.Config, id model.ID, opts Options) (*Brief
 		return nil, err
 	}
 
-	applyBudget(b, opts.Budget)
+	applyBudget(b, opts.Budget, opts.Section != "")
 	return b, nil
 }
 
@@ -249,7 +255,7 @@ func entries(g *model.Graph, opts Options, taken, binding map[model.ID]bool, ids
 			continue
 		}
 		taken[id] = true
-		e, err := entry(g, opts.Section, id)
+		e, err := entry(g, opts.Section, false, id)
 		if err != nil {
 			return nil, err
 		}
@@ -258,33 +264,65 @@ func entries(g *model.Graph, opts Options, taken, binding map[model.ID]bool, ids
 	return out, nil
 }
 
-func entry(g *model.Graph, section string, id model.ID) (Entry, error) {
+func entry(g *model.Graph, section string, full bool, id model.ID) (Entry, error) {
 	n := g.Nodes[id]
-	src, err := os.ReadFile(n.Path)
-	if err != nil {
-		return Entry{}, fmt.Errorf("read document %s: %w", n.Path, err)
-	}
-	_, body, _ := parse.SplitFrontmatter(src)
-	excerpt := ""
-	if section == "" {
-		excerpt = DefaultExcerpt(string(body))
+	var body string
+	if n.BodyLine > 0 {
+		body = n.Body
 	} else {
-		excerpt = Section(string(body), section)
+		// Synthetic nodes built without parsed bodies fall back to disk.
+		src, err := os.ReadFile(n.Path)
+		if err != nil {
+			return Entry{}, fmt.Errorf("read document %s: %w", n.Path, err)
+		}
+		_, raw, _ := parse.SplitFrontmatter(src)
+		body = string(raw)
+	}
+	excerpt := ""
+	switch {
+	case section == "":
+		excerpt = DefaultExcerpt(body)
+	case full:
+		excerpt = FullSection(body, section)
+	default:
+		excerpt = Section(body, section)
 	}
 	return Entry{ID: n.ID, Title: n.Title, Status: n.Status, Path: n.Path, Excerpt: excerpt}, nil
 }
 
 // applyBudget charges every one-line entry, then buys excerpts in reading order
-// while they fit. An excerpt is dropped whole: a half sentence is worse than a
-// one-line entry, and once one entry degrades every later one does too.
-func applyBudget(b *Brief, limit int) {
+// while they fit. Without an explicit section, an excerpt is dropped whole;
+// with an explicit section, <ref> is never dropped: neighbours lose their
+// excerpts first, and <ref> is truncated at a line (or rune) boundary if needed.
+func applyBudget(b *Brief, limit int, explicitSection bool) {
 	all := b.entries()
 	used := 0
+	degraded := 0
+	spent := false
+
+	if explicitSection {
+		// Charge <ref> before neighbours so neighbour header lines cannot starve
+		// an explicitly requested section; total used still counts all headers
+		// and may exceed limit.
+		ref := all[0]
+		used += tokens(ref.Line())
+		if ref.Excerpt != "" {
+			cost := tokens(ref.Excerpt)
+			if limit > 0 && used+cost > limit {
+				ref.Excerpt = truncateExcerpt(ref.Excerpt, limit-used, limit)
+				ref.Truncated = true
+				spent = true
+				used += tokens(ref.Excerpt)
+			} else {
+				used += cost
+			}
+		}
+		all = all[1:]
+	}
+
 	for _, e := range all {
 		used += tokens(e.Line())
 	}
-	degraded := 0
-	spent := false
 	for _, e := range all {
 		if e.Excerpt == "" {
 			continue
@@ -301,6 +339,100 @@ func applyBudget(b *Brief, limit int) {
 	b.Budget = Budget{Limit: limit, Used: used, Degraded: degraded}
 }
 
+func truncateExcerpt(excerpt string, remaining, limit int) string {
+	marker := fmt.Sprintf("[truncated to fit --budget %d; pass --budget 0 for full section]", limit)
+	if remaining <= 0 {
+		return marker
+	}
+	maxPrefixUnits := remaining*unitsPerToken - 1 - stringUnits(marker)
+	if maxPrefixUnits <= 0 {
+		return marker
+	}
+	lines := strings.Split(excerpt, "\n")
+	kept := 0
+	prefixUnits := 0
+	for kept < len(lines) {
+		lineUnits := stringUnits(lines[kept])
+		if kept > 0 {
+			lineUnits++ // account for the joining newline
+		}
+		if prefixUnits+lineUnits > maxPrefixUnits {
+			break
+		}
+		prefixUnits += lineUnits
+		kept++
+	}
+	if kept > 0 {
+		for kept > 1 && strings.TrimSpace(lines[kept-1]) == "" {
+			kept--
+		}
+		return strings.Join(lines[:kept], "\n") + "\n" + marker
+	}
+	first := truncateRunes(lines[0], maxPrefixUnits)
+	if first == "" {
+		return marker
+	}
+	return first + "\n" + marker
+}
+
+func truncateRunes(line string, maxUnits int) string {
+	if maxUnits <= 0 {
+		return ""
+	}
+	units := 0
+	for i, r := range line {
+		w := runeUnits(r)
+		if units+w > maxUnits {
+			return line[:i]
+		}
+		units += w
+	}
+	return line
+}
+
+func isWideRune(r rune) bool {
+	// Halfwidth Katakana/Hangul/symbol variants share scripts with wide forms
+	// but occupy single-column display width.
+	if (r >= 0xFF61 && r <= 0xFFDC) || (r >= 0xFFE8 && r <= 0xFFEE) {
+		return false
+	}
+	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+		return true
+	}
+	switch {
+	case r >= 0x2E80 && r <= 0x2FDF: // CJK Radicals Supplement & Kangxi Radicals
+		return true
+	case r >= 0x3000 && r <= 0x303F: // CJK Symbols and Punctuation
+		return true
+	case r == 0x30A0 || r == 0x30FB || r == 0x30FC: // Katakana punctuation & prolonged sound mark
+		return true
+	case r >= 0x3200 && r <= 0x33FF: // Enclosed CJK & CJK Compatibility
+		return true
+	case r >= 0xFE30 && r <= 0xFE4F: // CJK Compatibility Forms
+		return true
+	case r >= 0xFF01 && r <= 0xFF60: // Fullwidth ASCII variants and punctuation
+		return true
+	case r >= 0xFFE0 && r <= 0xFFE6: // Fullwidth symbol variants
+		return true
+	}
+	return false
+}
+
+func runeUnits(r rune) int {
+	if isWideRune(r) {
+		return 2
+	}
+	return 1
+}
+
+func stringUnits(s string) int {
+	units := 0
+	for _, r := range s {
+		units += runeUnits(r)
+	}
+	return units
+}
+
 func tokens(s string) int {
-	return (len(s) + charsPerToken - 1) / charsPerToken
+	return (stringUnits(s) + unitsPerToken - 1) / unitsPerToken
 }

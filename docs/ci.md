@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
         with:
-          version: v0.8.0                  # default: latest
+          version: v0.9.0                  # default: latest
           args: validate --format github   # this is the default
           working-directory: .             # this is the default
 ```
@@ -37,7 +37,7 @@ diagnostic rather than passing silently; install with `go install` there instead
 ### Pinning
 
 A tag can be moved, so pin the action by commit SHA when the supply chain matters —
-`uses: Kaikei-e/DocDag@<40-char-sha> # v0.8.0`. This repository pins the actions it uses that way.
+`uses: Kaikei-e/DocDag@<40-char-sha> # v0.9.0`. This repository pins the actions it uses that way.
 
 ### Annotations
 
@@ -46,7 +46,7 @@ annotations, so a corpus with more findings than that needs a second `--format t
 into `$GITHUB_STEP_SUMMARY` to show the rest:
 
 ```yaml
-      - uses: Kaikei-e/DocDag@v0.8.0        # annotations, and the gate
+      - uses: Kaikei-e/DocDag@v0.9.0        # annotations, and the gate
       - if: always()
         shell: bash
         run: docdag validate --format text >> "$GITHUB_STEP_SUMMARY"
@@ -80,13 +80,15 @@ A document that `<rev>` did not hold is new and is always allowed. The check run
 and is off unless the flag is given; a corpus outside a git repository, or a machine without `git`,
 exits 3. A multi-kind corpus is read only under the kinds that declare [`append_only:
 true`](configuration.md#append-only-kinds) — the `spec` preset marks `conform` and `measure` —
-and a multi-kind configuration that declares none says `--immutable-since reads only kinds with
-append_only: true` rather than comparing the wrong files.
+and kinds with `append_only: true` that declare no `status_values` have no draft phase, so every
+committed record of those kinds is treated as closed. A multi-kind configuration that declares no
+`append_only: true` kind says `--immutable-since reads only kinds with append_only: true` rather
+than comparing the wrong files.
 
 The frontmatter status is the authoritative status of a record. Under `--immutable-since`, the
 existing body lines of a frozen document cannot be rewritten, so a prose `## Status` section keeps
 saying what it said when the record was accepted; appending a line at the end of the body is
-permitted and is the way to annotate a superseded record.
+permitted and is the way to annotate a superseded record (see [`supersede_note:`](configuration.md#the-optional-keys)).
 
 ### Correcting a frozen record
 
@@ -114,7 +116,7 @@ does not have. Ask for the full history and name the branch the change is propos
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
         with:
           args: validate --immutable-since origin/${{ github.base_ref || github.event.repository.default_branch }}
 ```
@@ -155,7 +157,7 @@ jobs:
       - name: Say which day this run asks about
         shell: bash
         run: echo "DOCDAG_AS_OF=$(date -I)" >> "$GITHUB_ENV"
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
         with:
           args: validate --format github
 ```
@@ -205,7 +207,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
 
   lint:                                        # only where the rules changed
     needs: changes
@@ -213,7 +215,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
         with:
           args: lint --all --format github
 ```
@@ -241,7 +243,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
         with:
           args: lint --corpus --since origin/main --format text
 ```
@@ -257,7 +259,7 @@ A [pre-commit](https://pre-commit.com) hook is also shipped:
 ```yaml
 repos:
   - repo: https://github.com/Kaikei-e/DocDag
-    rev: v0.8.0
+    rev: v0.9.0
     hooks:
       - id: docdag-validate      # any .md or docdag.yaml edit: the invariants
       - id: docdag-lint          # a docdag.yaml edit: the rules themselves
@@ -272,3 +274,17 @@ Hooks are advisory: `git commit --no-verify` walks straight past them, and a con
 ran `pre-commit install` never had them. CI is the gate; the hook only shortens the loop.
 
 The plugin ships a `PostToolUse` hook for agents as well — see [agents.md](agents.md).
+
+## Formal verification of lint
+
+This repository's own CI also runs a `Formal` workflow (`.github/workflows/formal.yml`, job
+`lean-formal`) to verify the soundness of `docdag lint`'s attribute-condition semantics against a
+core Lean 4 reference model under `formal/`. It runs on `push` to `main` and `pull_request` when
+any of `formal/**`, `internal/lint/**`, `internal/graph/check.go`, `model/model.go`, or
+`.github/workflows/formal.yml` change (as well as `workflow_dispatch`).
+
+The job installs `elan`, runs `lake build` in `formal/` (zero external Lean dependencies),
+regenerates `internal/lint/testdata/formal/vectors.json` via `lake exe gen_vectors`, and asserts
+`git diff --exit-code` so the committed test vectors stay in sync. Regular `go test ./...` runs
+replay those committed vectors against both `internal/graph` and `internal/lint` without needing
+Lean installed.

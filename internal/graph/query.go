@@ -80,9 +80,10 @@ func ResolveAt(g *model.Graph, cfg config.Config, id model.ID, t model.EdgeType,
 }
 
 // ResolveWithPending walks the lineage along reverse edges of t from id to the
-// current binding documents, stopping before any successor whose status is not
-// binding-eligible (e.g. proposed, rejected, withdrawn) or not in force on asOf.
-// Skipped successors are reported in the returned PendingSuccessor slice.
+// current binding documents as defined by the configured binding projection at
+// asOf, stopping before any non-binding successor that does not lead to a
+// binding one. Skipped successors are reported in the returned PendingSuccessor
+// slice.
 func ResolveWithPending(g *model.Graph, cfg config.Config, id model.ID, t model.EdgeType, asOf time.Time) ([]model.ID, []PendingSuccessor, error) {
 	if _, ok := g.Nodes[id]; !ok {
 		return nil, nil, fmt.Errorf("resolve %s: %w", id, model.ErrUnknownID)
@@ -114,7 +115,9 @@ func ResolveWithPending(g *model.Graph, cfg config.Config, id model.ID, t model.
 		}
 	}
 
-	periods := EvalPeriods(g, cfg, asOf)
+	evalCfg, bindingName := withDefaultBinding(cfg)
+	periods := EvalPeriods(g, evalCfg, asOf)
+	projected := evalProjections(g, evalCfg, newEdgeIndex(g, periods), periods)
 
 	statusOf := func(nodeID model.ID) string {
 		n, ok := g.Nodes[nodeID]
@@ -131,13 +134,8 @@ func ResolveWithPending(g *model.Graph, cfg config.Config, id model.ID, t model.
 		return status
 	}
 
-	isAcceptedInForce := func(nodeID model.ID) bool {
-		n, ok := g.Nodes[nodeID]
-		if !ok {
-			return false
-		}
-		status, ok := canonicalKindStatus(cfg, n.Kind, n.Status)
-		return ok && strings.EqualFold(status, config.StatusAccepted) && periods.InForce(nodeID)
+	isBinding := func(nodeID model.ID) bool {
+		return projected.Holds(bindingName, nodeID)
 	}
 
 	memoBinding := make(map[model.ID]bool)
@@ -146,26 +144,34 @@ func ResolveWithPending(g *model.Graph, cfg config.Config, id model.ID, t model.
 		if res, ok := memoBinding[u]; ok {
 			return res
 		}
-		n, ok := g.Nodes[u]
-		if !ok {
+		if _, ok := g.Nodes[u]; !ok {
 			memoBinding[u] = false
 			return false
 		}
-		if isAcceptedInForce(u) {
+		if isBinding(u) {
 			memoBinding[u] = true
 			return true
 		}
-		status, _ := canonicalKindStatus(cfg, n.Kind, n.Status)
-		if strings.EqualFold(status, config.StatusSuperseded) {
-			for _, next := range adj[u] {
-				if leadsToBindingSink(next) {
-					memoBinding[u] = true
-					return true
-				}
+		for _, next := range adj[u] {
+			if leadsToBindingSink(next) {
+				memoBinding[u] = true
+				return true
 			}
 		}
 		memoBinding[u] = false
 		return false
+	}
+
+	canFollow := func(curr, next model.ID) bool {
+		if isBinding(next) {
+			return true
+		}
+		// Never step past a binding document through a non-binding successor:
+		// when curr still binds, next has not taken over.
+		if isBinding(curr) {
+			return false
+		}
+		return leadsToBindingSink(next)
 	}
 
 	validSuccessors := make(map[model.ID][]model.ID, len(adj))
@@ -179,7 +185,7 @@ func ResolveWithPending(g *model.Graph, cfg config.Config, id model.ID, t model.
 
 		var valid []model.ID
 		for _, next := range adj[curr] {
-			if leadsToBindingSink(next) {
+			if canFollow(curr, next) {
 				valid = append(valid, next)
 				if !visited[next] {
 					visited[next] = true

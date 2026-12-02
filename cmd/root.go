@@ -323,7 +323,16 @@ func Execute() int {
 // executeWith is Execute with injectable arguments and streams so the exit-code
 // mapping is testable.
 func executeWith(args []string, out, errW io.Writer) int {
+	return executeWithInput(args, os.Stdin, out, errW)
+}
+
+func executeWithInput(args []string, in io.Reader, out, errW io.Writer) int {
 	root := newRootCmd()
+	// Register hook at execution time so newRootCmd keeps the documented
+	// user-facing command tree checked by cmd_test.go while the binary and
+	// executeWith expose `docdag hook` (including in --help).
+	root.AddCommand(newHookCmd())
+	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errW)
 	root.SetArgs(args)

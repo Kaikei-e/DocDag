@@ -98,20 +98,25 @@ withdrawn stops deriving one, and the predecessor's period opens up again — an
 back without rewriting anything.
 
 **An out-of-force document's statements lose their weight.** Once a document has left force, the
-edges it declares stop counting: for the degree thresholds (`inbound: {edge: deviates-from, min:
-5}`), for the one-hop clauses (`via`, `via_inbound`), for the recorded exceptions that suppress a
-`modality_conflict`, and for the [`target:`](configuration.md#target-conditions) an edge spec puts
-on what it points at. An expired departure is a record of something that was, not a claim about what
-is, and a standard that kept counting them would report pressure nobody is applying — or, for the
-target checks, would let one expired deviation forbid its clause from ever being superseded, so that
-append-first history became a ratchet. Two things are deliberately exempt: the `supersedes` lineage,
-which is what the ends are *derived from* — a successor that is not in force yet is exactly what
-`pending_successor` reports — and `path_constraints`, which are statements about the shape of the
-corpus rather than about what holds today. The first exemption is about the derivation, so it does
-not reach the target checks: those read an out-of-force document's declarations under no edge type,
-`supersedes` included. No shipped preset declares a `target:` on `supersedes`, so no shipped
-configuration can tell the two readings apart. A corpus without periods loses nothing, because there
-every document is in force.
+edges it declares stop counting: for degree thresholds (`inbound: {edge: deviates-from, min: 5}` and
+structural `cardinality` `max_inbound`), for one-hop clauses (`via`, `via_inbound`), for `cycle`
+and `acyclic_union`, for `excepts_strict` and recorded exceptions that suppress a
+`modality_conflict`, for non-`supersedes` derived/structured comparisons (`derived_conflict`,
+`unstructured_supersedes`), and for the [`target:`](configuration.md#target-conditions) an edge spec
+puts on what it points at; `cardinality` outbound bounds (`min_outbound`, `max_outbound`) are also
+skipped for out-of-force documents regardless of edge type. An expired departure is a record of
+something that was, not a claim about what is, and a standard that kept counting them would report
+pressure nobody is applying — or, for the target checks, would let one expired deviation forbid its
+clause from ever being superseded, so that append-first history became a ratchet. Two things are
+deliberately exempt: the `supersedes` lineage, which is what the ends are *derived from* — a
+successor that is not in force yet is exactly what `pending_successor` reports — and
+`path_constraints`, which are statements about the shape of the corpus rather than about what holds
+today. The first exemption is about the derivation (plus `supersedes` cycles and `supersedes`
+`max_inbound`/derived checks), so it does not reach `target:` checks or outbound bounds: `target:`
+reads an out-of-force document's declarations under no edge type (`supersedes` included), and
+`leaf_of:` checks period eligibility whenever *either* the target or the successor declares a
+`period:`, so a period-bearing successor that has not taken effect yet cannot break an unperioded
+target either. A corpus without periods loses nothing, because there every document is in force.
 
 ### `period_invalid` — error, structural
 
@@ -513,10 +518,10 @@ there is no target to hold a condition against. An edge a document that has left
 raises nothing at all: its declarations lost their weight with it, which is what keeps an expired
 deviation from forbidding its clause to ever be superseded.
 
-Where the target's kind declares a `period:`, `leaf_of:` reads the day: a successor nobody has
-accepted, or one whose period has not begun, leaves its predecessor the current leaf, so an edge
-pointing at it is not stale — the predecessor is what a reader is still bound by, which is what
-`pending_successor` says about the same pair.
+Where either the target or the successor declares a `period:`, `leaf_of:` reads the day: a successor
+nobody has accepted, or one whose period has not begun, leaves its predecessor the current leaf, so
+an edge pointing at it is not stale — the predecessor is what a reader is still bound by, which is
+what `pending_successor` says about the same pair.
 
 Fix: `did you mean UZ-V-004?`, and `did you mean one of: 0004, 0005?` where the lineage branched.
 Only a `leaf_of:` target carries one — it says the target was replaced, and `resolve` walks the
@@ -716,8 +721,10 @@ opt-in per edge and best read on changed documents with `--touching`.
 ### `immutable_violation` — error, only under `--immutable-since`
 
 A document that was `accepted`, `superseded` or `withdrawn` at the base revision changed in a way
-append-only history forbids. Its severity is fixed and it is not listed under `structural:`. The
-distinct reports are:
+append-only history forbids. In a multi-kind corpus, kinds marked `append_only: true` that declare
+no `status_values` (such as `conform` and `measure` in `preset: spec`) have no draft phase, so
+every committed document of that kind — even without frontmatter — is treated as closed. Its
+severity is fixed and it is not listed under `structural:`. The distinct reports are:
 
 ```
 the document was deleted
@@ -769,6 +776,7 @@ docdag.yaml:41: WARN never_fired deviation_pressure: fired on 0 of 128 clause do
 | `unused_edge` | warn | 1 | a declared edge type nothing in the configuration reads |
 | `unused_status` | warn | 1 | a declared status vocabulary no condition reads |
 | `prefer_target` | warn | 1 | a path constraint an edge's own `target:` would say one hop shorter |
+| `field_case_mismatch` | warn | 1 | a condition comparing a `one_of` field value that matches only case-insensitively |
 | `condition_too_wide` | warn | 1 | a condition that expands past 64 alternatives, so the analysis stops |
 | `never_fired` | warn, info | 2 | a rule the corpus never fires — info where a fixture shows it can |
 | `always_fired` | warn | 2 | a rule every document it could apply to fires |
@@ -798,17 +806,28 @@ alternative contradicts itself: attr status cannot be both "accepted" and "propo
 contradictions are
 
 - one attribute pinned to two values, or pinned to a value the same conjunction denies,
+- non-`eq` attribute contradictions (`contains` vs `eq`/`subset_of`/`not`, `subset_of` vs `subset_of`,
+  `subset_of: []`, and `eq`/`contains`/`subset_of` vs `not: {subset_of: ...}`) — checked across all
+  pairs regardless of DNF sort order and case-folded to match runtime evaluation; `subset_of` and
+  `contains` vs `contains`/`not` contradictions are gated on keys guaranteed to be scalar or
+  non-empty (`type: scalar`, status, kind, projections, `in_force`, or `type: list` with
+  `min_items >= 1`) because an empty list `[]` satisfies every `subset_of` at runtime,
 - a value outside the vocabulary the attribute answers to — `status_values`, the kind's own where
   kinds declare one, a field's `one_of`, the kind names, `true`/`false` for a projection,
 - an edge required and forbidden at once (`inbound: X` beside `not_inbound: X`),
 - two degree windows that do not meet, or a threshold above the edge's own `max_inbound` or
   `max_outbound`,
-- a `kind` no clause of the conjunction leaves: an `attr: {kind: ...}` against the `from:`/`to:`
-  kinds of an edge the same conjunction names,
-- a one-hop clause no neighbour could answer, because the edge joins it to kinds whose vocabulary
-  does not hold the value it asks for,
+- a `kind` no clause of the conjunction leaves: an `attr: {kind: ...}` (`eq`, `contains`,
+  `subset_of`) against the `from:`/`to:` kinds of an edge the same conjunction names,
+- a one-hop clause no neighbour could answer (`eq`, `contains`, `subset_of`, or `kind`), because the
+  edge joins it to kinds whose vocabulary does not hold the value it asks for,
 - the same contradictions inside an edge's `target:` condition, where `leaf_of:` reads as the
-  `not_inbound:` it is sugar for.
+  `not_inbound:` it is sugar for,
+- a `sections.when.status` value outside the closed `status_values` vocabulary of the corpus (or
+  kind),
+- a two-step `path_constraints` `path:` or `subset_of:` on a multi-kind corpus whose first step's
+  exit kinds (`To`, or `From` for `^`) do not intersect the second step's entry kinds (`From`, or
+  `To` for `^`).
 
 Fix: `drop the alternative or the clause that contradicts it`.
 
@@ -818,7 +837,10 @@ Every alternative of a rule contradicts itself, so the rule can never report any
 alternative contradicts itself: <the first reason>`. It is the same analysis as above, reported
 once for the whole rule rather than once per alternative. `unsatisfiable_projection` is the same
 finding for a projection, and an edge target that no target could satisfy is reported as
-`unsatisfiable_condition` against the edge.
+`unsatisfiable_condition` against the edge. When DNF expansion is truncated (`condition_too_wide`,
+past 64 conjuncts or depth 16), `unfirable_rule` and `unsatisfiable_projection` are skipped (along
+with `unsatisfiable_condition` for any truncated `any_of` branch) so truncation cannot produce
+unsound UNSAT errors.
 
 ### `tautological_rule` — warn, lint
 
@@ -836,7 +858,8 @@ each other are one rule written twice, reported once against the one written lat
 *stronger* of the two it is `shadowed_rule` instead: it fires only where the build has already
 failed, so nobody ever reads it. A tautological or unfirable rule is left out of the comparison —
 everything is subsumed by a rule that fires everywhere — because both are already reported as what
-they are.
+they are. Add `lint: { allow: [subsumed] }` or `lint: { allow: [shadowed] }` on the narrower rule
+when the overlap is intentional.
 
 ### `ambivalent_fix` — error, lint
 
@@ -857,12 +880,21 @@ that is parsed and drawn and never reasoned about, which is usually a rule that 
 
 ### `unused_status` — warn, lint
 
-A declared status vocabulary that no rule, projection or target condition reads — for a corpus with
-kinds, one kind's vocabulary at a time. The finding is about the vocabulary rather than about a
-single value on purpose: a value a rule does not name still changes what the rule answers, because
-`status: {eq: accepted}` answers differently for `accepted` than for every other word of the
-vocabulary. What is genuinely unused is a vocabulary nothing asks about, where `unknown_status` is
-the only check its words ever reach.
+A declared status vocabulary that no rule, projection, target condition, or `sections.when.status`
+reads — for a corpus with kinds, one kind's vocabulary at a time. The finding is about the
+vocabulary rather than about a single value on purpose: a value a rule does not name still changes
+what the rule answers, because `status: {eq: accepted}` answers differently for `accepted` than for
+every other word of the vocabulary. What is genuinely unused is a vocabulary nothing asks about,
+where `unknown_status` is the only check its words ever reach.
+
+### `field_case_mismatch` — warn, lint
+
+A rule, projection, or edge `target:` condition compares a declared `fields:` key against a string
+that matches an entry of that field's `one_of` vocabulary only case-insensitively (`attr modality:
+"must" matches one_of entry "MUST" only case-insensitively`). Because field `one_of` checks at
+validation time are exact while condition matching is case-insensitive, the casing drift hides in
+rules until noticed. Excludes deprecated fields, projections, `in_force`, and multi-kind `kind`. Fix:
+`use "<canonical>" to match the declared one_of vocabulary of <key>`.
 
 ### `prefer_target` — warn, lint
 

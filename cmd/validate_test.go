@@ -1305,7 +1305,6 @@ func TestValidateAMultiKindCorpus(t *testing.T) {
 
 	assertExit(t, got, 1)
 	assertLines(t, "findings", findingLines(got.stdout), []string{
-		`README.md:1: ERROR id_mismatch: "README" is not an identifier of kind "clause", which reads ^UZ-[A-Z]-\d{3}$`,
 		`UZ-V-004.md:5: ERROR unknown_field UZ-V-004: frontmatter key "owner" is not declared by the closed kind "clause", declared: date, deviates-from, enforces, id, kind, retracts, status, supersedes, title`,
 		`UZ-V-005.md:3: ERROR kind_mismatch UZ-V-005: frontmatter kind "conform" disagrees with directory kind "clause"`,
 		`UZ-V-006.md:5: ERROR edge_kind_mismatch UZ-V-006: enforces source UZ-V-006 is kind "clause", want one of: conform`,
@@ -1324,7 +1323,7 @@ func TestValidateTouchingReachesEveryKindDirectory(t *testing.T) {
 		"missing-id.md:1: ERROR id_mismatch:",
 		"wrong-target.md:6: ERROR edge_kind_mismatch conform/wrong-target:",
 	})
-	if !strings.Contains(got.stderr, "(4 findings hidden)") {
+	if !strings.Contains(got.stderr, "(3 findings hidden)") {
 		t.Errorf("stderr = %q, want the findings of the other kinds counted as hidden", got.stderr)
 	}
 }
@@ -1395,6 +1394,32 @@ func TestValidateImmutableSinceOnAppendOnlyKinds(t *testing.T) {
 		if !strings.Contains(got.stdout, "immutable_violation") || !strings.Contains(got.stdout, "conform/uz-v-001") {
 			t.Errorf("stdout = %q, want an immutable_violation naming conform/uz-v-001", got.stdout)
 		}
+	})
+
+	t.Run("spec preset reports an edited conform document even when run outside the repo", func(t *testing.T) {
+		const specConform = "---\ntitle: Check that every claim carries evidence\nkind: conform\nid: conform/uz-v-001\nenforces:\n  - UZ-V-001\ntest: test.sh\ndate: 2026-02-01\n---\n\n# Check\n\nOriginal harness record.\n"
+		specCorpus := map[string]string{
+			"docdag.yaml":              "preset: spec\n",
+			"spec/topics/evidence.md":  "---\ntitle: Evidence\nkind: topic\nid: topic/evidence\ndate: 2026-01-01\n---\n\n# Evidence\n",
+			"spec/pm/pm-0001.md":       "---\ntitle: Incident\nkind: pm\nstatus: published\ndate: 2026-01-02\n---\n\n# Incident\n",
+			"spec/clauses/UZ-V-001.md": "---\ntitle: Every claim carries evidence\nkind: clause\nmodality: MUST\nstatus: accepted\nabout:\n  - topic/evidence\ncounterexample:\n  - pm-0001\nin_force_from: 2026-01-01\ndate: 2026-01-03\n---\n\n# Every claim carries evidence\n",
+			"spec/conform/uz-v-001.md": specConform,
+		}
+		dir := gitRepo(t, specCorpus)
+		rewritten := strings.Replace(specConform, "Original harness record.", "Rewritten harness record.", 1)
+		if err := os.WriteFile(filepath.Join(dir, "spec", "conform", "uz-v-001.md"), []byte(rewritten), 0o600); err != nil {
+			t.Fatalf("rewrite conform: %v", err)
+		}
+
+		// Run from outside the git repository via --config so an empty cfg.Dir
+		// would fail to open the repository instead of accidentally inheriting cwd.
+		t.Chdir(t.TempDir())
+		got := run(t, "validate", "--config", filepath.Join(dir, "docdag.yaml"), "--immutable-since", "HEAD")
+
+		assertExit(t, got, 1)
+		assertPrefixes(t, "findings", findingLines(got.stdout), []string{
+			"uz-v-001.md:13: ERROR immutable_violation conform/uz-v-001:",
+		})
 	})
 }
 
@@ -1820,6 +1845,32 @@ edges:
 					"docs/adr/notes.txt":   "plain text\n",
 				},
 				target: filepath.Join("docs", "adr", "notes.txt"),
+			},
+			{
+				name: "README.md inside adr directory is exempt",
+				files: map[string]string{
+					"docs/adr/0001-bad.md": "---\ntitle: Bad\nstatus: accepted\nsupersedes:\n  - 0099\ndate: 2025-01-02\n---\n\n# Bad\n",
+					"docs/adr/README.md":   "# ADRs\n",
+				},
+				target: filepath.Join("docs", "adr", "README.md"),
+			},
+			{
+				name: "configured template inside adr directory is exempt",
+				files: map[string]string{
+					"docdag.yaml":            "preset: adr\ndir: docs/adr\ntemplate: docs/adr/custom-tpl.md\n",
+					"docs/adr/0001-bad.md":   "---\ntitle: Bad\nstatus: accepted\nsupersedes:\n  - 0099\ndate: 2025-01-02\n---\n\n# Bad\n",
+					"docs/adr/custom-tpl.md": "# Template\n",
+				},
+				target: filepath.Join("docs", "adr", "custom-tpl.md"),
+			},
+			{
+				name: "README.md inside spec kind directory is exempt",
+				files: map[string]string{
+					"docdag.yaml":              "preset: spec\n",
+					"spec/clauses/UZ-V-001.md": "---\ntitle: Broken\nkind: clause\nmodality: MUST\nstatus: accepted\ndate: 2026-01-05\n---\n\n# Broken\n",
+					"spec/clauses/README.md":   "# Clauses\n",
+				},
+				target: filepath.Join("spec", "clauses", "README.md"),
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

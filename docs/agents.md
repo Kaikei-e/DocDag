@@ -8,9 +8,10 @@ findings an agent has to read.
 ## prime
 
 `docdag prime` is the session-start orientation command. It inspects the corpus and configuration
-and prints a compact (~10–14 line) brief naming the validation status, managed directories or kinds,
-declared edges/fields/required sections, and corpus-tailored `docdag` commands with a real sample
-reference from the vault:
+and prints a compact (~10–15 line) brief naming the validation status, managed directories or kinds,
+declared edges/fields/required sections, corpus-tailored `docdag` commands (including a real sample
+reference and `--section` example from the vault), and a reminder to verify edge targets with
+`docdag context` before linking:
 
 ```console
 $ docdag prime
@@ -18,14 +19,16 @@ docdag validate: OK: 10 docs, 10 typed edges, no cycles
 corpus: docs/ADR (preset: adr, 10 docs, 10 binding)
 edges: depends-on, supersedes
 required sections: コンテキスト, 決定, 検討した代替案|代替案と棄却理由, 影響とトレードオフ|帰結
-Prefer docdag over Glob/Grep/Read on managed docs (one call replaces reading the directory):
+Prefer docdag over Glob/Grep/Read on managed docs (and avoid shell grep/sed/cat/head):
   docdag context <ref> (e.g. docdag context 0001)
+  docdag context <ref> --section 影響とトレードオフ  # full section (tables/lists)
   docdag query --binding --fields id,title,status
   docdag resolve <ref> --fields id,title,status
   docdag query <ref> --ancestors --fields id,title,status  # impact
   docdag new "<title>" [--supersedes <ref>]
   docdag validate --touching <path>
   docdag diff origin/main
+Before adding depends-on/supersedes edges, run docdag context <id> for each target — never link by title alone.
 ```
 
 `prime` is a report rather than a gate: it exits `0` whenever the corpus loads (reporting
@@ -34,7 +37,11 @@ invalid configuration or an empty corpus. `--if-present` exits `0` silently when
 discovered (while still failing closed on broken `docdag.yaml`). `--hint <path>` resolves only the
 configuration (without parsing any documents) and prints a short 1–2 line tip when `<path>` or a
 glob touches a managed directory, which hooks use to steer `Read`/`Glob`/`Grep` calls toward
-`docdag context` and `docdag query --binding`. `--format json` emits a versioned JSON object
+`docdag context` (including `--section`) and `docdag query --binding`. `--hint-command <shell-cmd>`
+does the same for shell commands (`grep`/`rg`/`sed`/`head`/`awk`/`cat`/`ls`/`find` and simple loops
+or `cd` chains), tailoring the tip to frontmatter inspection (`stats --fields` / `query --fields`)
+or full-section retrieval (`context <ref> --section <heading>`) while ignoring `docdag`, `git`,
+in-place `sed -i` edits, and output redirections. `--format json` emits a versioned JSON object
 (`schema_version: 1`).
 
 ## context
@@ -65,10 +72,18 @@ Without `--section`, `context` quotes the first paragraph under `Decision` (pref
 decision/summary headings (`決定`, `結論`, `Summary`, `概要`), child subheadings (such as `### D1.`
 immediately under `## 決定`), the opening body paragraph for H1-only documents such as `spec`
 clauses, or the first substantive section. Passing `--section <heading>` matches strictly that H2
-or H3 heading prefix without falling back.
-`--budget N` caps the prose at roughly N tokens, counted as four characters each and defaulting to
-2000; entries the budget cannot afford degrade to their one-line form rather than being cut
-mid-sentence, and the report ends with a line counting them. `--format md` answers with a Markdown
+or H3 heading prefix without falling back, and returns the **full section** (all paragraphs,
+Markdown tables, bullet lists, child subheadings, and fenced code blocks up to the next heading of
+the same or higher level) for `<ref>` while keeping neighbours to their first paragraph.
+`--budget N` caps the prose at roughly N tokens, counted by width-aware rune measurement (1 unit
+for narrow/ASCII runes, 2 units for wide/CJK runes, 4 units per token) and defaulting to 2000
+(pass `--budget 0` for an unbounded section read). Without `--section`, entries the budget cannot
+afford degrade to their one-line form rather than being cut mid-sentence, and the report ends with
+a line counting them and hinting `--budget 0`. With explicit `--section`, `<ref>`'s section is
+**never dropped**: neighbour excerpts are dropped first, and if `<ref>` still exceeds the remaining
+budget it is truncated at a line (or UTF-8 rune) boundary with
+`[truncated to fit --budget N; pass --budget 0 for full section]` (and `"truncated": true` in
+JSON), alongside a footer hinting `--budget 0`. `--format md` answers with a Markdown
 document, `--format json` with `schema_version`, `preset_version` where the configuration names one,
 `ref`, `resolves_to`, `related`, `ancestors`, `descendants`, `suppressed`, `retracted` (when active
 edge retractions touch the document or are declared by it, as objects
@@ -172,11 +187,13 @@ as of 2026-08-02
 what a change lands into — what is in force on the day a revision takes over — before writing
 anything.
 
-`--at <rev>` is the other axis: every managed document read from a revision rather than from the
+`--at <rev>` is the other axis: the corpus snapshot at `<rev>` (including `<rev>:docdag.yaml` when
+`--config` is not passed, falling back to working-tree config with a stderr note if absent, and
+defaulting `validate` / `lint --corpus` `--as-of` to `<rev>`'s committer date) rather than from the
 working tree, which is what "what did the standard say then" needs. The two compose. `validate` and
-`lint --corpus` answer for the day HEAD was committed on unless told otherwise, so an agent
-reproducing a CI failure locally gets the same findings the gate did; the JSON reports carry `as_of`
-and `at` so an answer says which corpus at which moment it came from.
+`lint --corpus` answer for the day HEAD was committed on (or `<rev>`'s committer date) unless told
+otherwise, so an agent reproducing a CI failure locally gets the same findings the gate did; the
+JSON reports carry `as_of` and `at` so an answer says which corpus at which moment it came from.
 
 ## Changing the rules
 
@@ -220,32 +237,40 @@ Inside a session the same two steps are `/plugin marketplace add Kaikei-e/DocDag
 `/plugin install docdag@docdag`, entered as separate prompts: pasted together, they arrive as one
 command and the marketplace source is rejected.
 
-The Claude Code plugin installs three hooks:
+The Claude Code plugin installs three hooks (via thin POSIX shims under `scripts/` that invoke
+`docdag hook claude <event>` in-process, with no `jq` dependency):
 
-- **`SessionStart`** (`scripts/docdag-session-start.sh`, no matcher): silent when the project has
-  neither a root `docdag.yaml` nor a well-known documents directory (`docs/adr`, `doc/adr`,
-  `docs/decisions`, `docs/ADR`, `adr`). When a corpus marker is present, it runs `docdag prime`
-  (falling back to a one- or two-line `docdag validate` summary on older `docdag` binaries) and
-  always exits `0`. If `docdag` is missing it prints `docdag: not on PATH, enforcement is OFF`;
-  on unexpected exits (such as an empty well-known ADR directory or invalid config) it prints
-  `docdag validate: exited <N>: <first line of stderr>`.
-- **`PreToolUse`** (`scripts/docdag-pre-read.sh`, matcher `Read|Glob|Grep`): non-blocking advisory
-  hook (always exits `0` and omits `permissionDecision` so existing permission rules stay intact).
-  When a read, glob, or grep targets a managed document or directory, it runs
-  `docdag prime --if-present --hint <target>` (config-only, no document parsing) and injects a
-  short `hookSpecificOutput.additionalContext` tip pointing to `docdag context` and
-  `docdag query --binding --fields id,title,status`. Outside managed paths it stays silent.
-- **`PostToolUse`** (`scripts/docdag-validate.sh`, matcher `Edit|Write`): a Markdown file is passed
-  to `docdag validate --touching <file> --if-managed`, which validates when the file sits directly
-  in a configured or discovered document directory (including `preset: spec` and per-kind `dir:`
-  directories) and exits `0` silently otherwise; `docdag.yaml` itself is linted with
-  `docdag lint --config <edited file>` at layer 1. On findings or unexpected `docdag` exit codes
-  (such as exit `3` on configuration or I/O failure), the hook fails closed with exit code `2` and
-  outputs diagnostics on stderr.
+- **`SessionStart`** (`scripts/docdag-session-start.sh` -> `docdag hook claude session-start`, no
+  matcher): silent when the project has neither a root `docdag.yaml` nor a well-known documents
+  directory (`docs/adr`, `doc/adr`, `docs/decisions`, `docs/ADR`, `adr`). When a corpus marker is
+  present, it runs `docdag prime` and always exits `0`. If `docdag` is missing it prints
+  `docdag: not on PATH, enforcement is OFF`; on unexpected exits (such as an empty well-known ADR
+  directory or invalid config) it prints `docdag validate: exited <N>: <first line of stderr>`.
+- **`PreToolUse`** (`scripts/docdag-pre-read.sh` -> `docdag hook claude pre-tool-use`, matcher
+  `Read|Glob|Grep|Bash`): non-blocking advisory hook by default (always exits `0` and omits
+  `permissionDecision` so existing permission rules stay intact). Resolves the nearest
+  `docdag.yaml` up to the enclosing git repository root (supporting nested monorepo corpora),
+  deduplicates advisory hints per `session_id` and target (`read:<path>` / `cmd:<tool>:<path>`)
+  under `${PLUGIN_DATA:-$TMPDIR/docdag-claude-hooks}/<session_id>.hinted`, and injects a short
+  `hookSpecificOutput.additionalContext` tip pointing to `docdag context` (with `--section`),
+  `docdag query --binding --fields`, or `docdag stats --fields`. Set `DOCDAG_HOOK_STRICT=1` in the
+  environment to return `permissionDecision: "deny"` for raw `Bash` reads of managed documents (never
+  deduplicated so retries cannot bypass the gate) while keeping `Read`/`Glob`/`Grep` advisory so
+  full-file reads after `docdag context` remain unobstructed. Outside managed paths — and for
+  `docdag`, `git`, `sed -i`, or output redirections — it stays silent.
+- **`PostToolUse`** (`scripts/docdag-validate.sh` -> `docdag hook claude post-tool-use`, matcher
+  `Edit|Write`): walks up from the edited file to the nearest `docdag.yaml` (up to the repo root),
+  validating managed `.md` files with `docdag validate --touching <file> --if-managed` (including
+  `preset: spec`, per-kind `dir:`, and nested `docdag.yaml` corpora) and exiting `0` silently
+  otherwise; `docdag.yaml` itself (matched by basename, including relative `"docdag.yaml"`) is
+  linted with `docdag lint --config <edited file>` at layer 1. On findings or unexpected `docdag`
+  exit codes (such as exit `3` on configuration or I/O failure), the hook fails closed with exit
+  code `2` and outputs diagnostics on stderr.
 
-The `PreToolUse` and `PostToolUse` hooks need `docdag` and `jq` on `PATH`. If either tool is
-missing (or `docdag` predates `--if-managed`), `PostToolUse` emits a non-blocking stderr notice
-that enforcement is OFF and exits `0`, and `PreToolUse` stays silent. Allow the commands once with
+The hooks only need `docdag` on `PATH` (no `jq` required). If `docdag` is missing, `PostToolUse`
+emits a non-blocking stderr notice that enforcement is OFF and exits `0`, and `PreToolUse` stays
+silent; if an older `docdag` lacks the `hook` subcommand, the shims emit a non-blocking upgrade
+notice on stderr and exit `0`. Allow the commands once with
 `"permissions": {"allow": ["Bash(docdag *)"]}` in `.claude/settings.json`:
 
 ```json
@@ -268,15 +293,36 @@ agy plugin install /path/to/DocDag
 
 The Antigravity plugin bundles:
 
-- **Always-on rule** (`rules/AGENTS.md`): compact routing rules merged automatically whenever the
-  plugin is enabled, directing the agent to `docdag prime`, `context`, `query --binding --fields`,
-  `resolve`, `new`, `validate --touching`, and `lint` whenever a workspace has a DocDag corpus.
-- **Shared skill** (`skills/docdag/SKILL.md`): full workflow reference loaded on demand.
-- **Native hooks** (root `hooks.json`):
-  - `SessionStart` (`scripts/agy-session-start.sh`): runs `docdag prime` when a corpus marker is
-    present and injects the brief via `injectSteps` (`systemMessage`).
-  - `PostToolUse` (`scripts/agy-post-tool.sh`) + `PostInvocation` (`scripts/agy-post-invocation.sh`):
-    validates managed `.md` edits (`validate --touching --if-managed`), lints `docdag.yaml` edits
-    (`lint --config`), and queues a one-time-per-conversation `docdag prime --hint` tip on managed
-    reads/searches, draining queued messages as `injectSteps` on the immediately following
-    `PostInvocation`.
+- **Always-on rule** (`rules/AGENTS.md`): compact routing and gating rules merged automatically
+  whenever the plugin is enabled, enforcing pre-work grounding, read-before-linking (`docdag context`
+  on every `depends-on` / `supersedes` target), `--section` usage, worker-brief prerequisites, and
+  `validate --touching` / `lint`.
+- **Shared skill** (`skills/docdag/SKILL.md`): ordered playbooks (pre-implementation/delegation
+  grounding and authoring/linking), Red Flags anti-rationalization table, command routing, and
+  vocabulary reference loaded on demand.
+- **Native hooks** (root `hooks.json`, via thin `scripts/agy-*.sh` shims delegating to `docdag hook agy <event>`, with no `jq` dependency):
+  - `SessionStart` (`scripts/agy-session-start.sh` -> `docdag hook agy session-start`): runs
+    `docdag prime` when a corpus marker is present and injects the brief via `injectSteps`
+    (`systemMessage`).
+  - `PostToolUse` (`scripts/agy-post-tool.sh` -> `docdag hook agy post-tool-use`) +
+    `PostInvocation` (`scripts/agy-post-invocation.sh` -> `docdag hook agy post-invocation`):
+    discovers the nearest `docdag.yaml` up to the git repo root, validates managed `.md` edits
+    (`validate --touching --if-managed`), lints `docdag.yaml` edits (`lint --config`), and queues
+    per-target deduplicated read/command hints on managed file reads/searches and `run_command`
+    shell probes (`grep`/`sed`/`head`/`cat`/`ls`/`find`), draining queued messages as `injectSteps`
+    on the immediately following `PostInvocation`. (Antigravity's `PreToolUse` requires an explicit
+    `allow`/`deny`/`ask` decision rather than a permission-neutral passthrough, so raw shell probes
+    are steered via `PostToolUse` → `PostInvocation` without altering command permission prompts.)
+
+### Embedding DocDag gates in project-local writer skills
+
+Repositories that ship their own ADR-authoring skill (for example, a project-local ADR writer with
+custom templates or numbering checks) should include two explicit steps before drafting:
+
+1. **Before implementation or worker delegation**: run `docdag query --binding --fields id,title,status`
+   and `docdag context <id>` for relevant decisions, and pass grounded constraints plus prerequisite
+   `docdag context <id>` commands into worker briefs.
+2. **Before declaring typed edges**: for every ID written to `depends-on`, `supersedes`, or any
+   other typed edge, run `docdag context <id>` (and `--section <heading>` when details or tables
+   live outside `Decision`) and verify the standing decision before linking — never select edge
+   targets from titles alone.

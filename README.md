@@ -52,14 +52,14 @@ one CI line. It is tested on real corpora as well as fixtures: it checks the dec
 With Go:
 
 ```sh
-go install github.com/Kaikei-e/DocDag/cmd/docdag@v0.8.0
+go install github.com/Kaikei-e/DocDag/cmd/docdag@v0.9.0
 ```
 
 Without Go, on Linux or macOS — download the release binary and verify it against the release's
 checksums:
 
 ```sh
-VERSION=0.8.0
+VERSION=0.9.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 curl -fsSLO "https://github.com/Kaikei-e/DocDag/releases/download/v${VERSION}/docdag_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -316,16 +316,16 @@ jobs:
           fetch-depth: 0   # --immutable-since and diff read history
 
       - name: Records are consistent, and accepted ones were not rewritten
-        uses: Kaikei-e/DocDag@v0.8.0
+        uses: Kaikei-e/DocDag@v0.9.0
         with:
-          version: v0.8.0
+          version: v0.9.0
           args: validate --format github --immutable-since origin/${{ github.base_ref || github.event.repository.default_branch }}
 
       - name: Show what the change does to the graph
         if: github.event_name == 'pull_request'
-        uses: Kaikei-e/DocDag@v0.8.0
+        uses: Kaikei-e/DocDag@v0.9.0
         with:
-          version: v0.8.0
+          version: v0.9.0
           args: diff origin/${{ github.base_ref }} --format github
 ```
 
@@ -344,7 +344,7 @@ The simplest possible gate is two lines in an existing job:
 
 ```yaml
       - uses: actions/checkout@v4
-      - uses: Kaikei-e/DocDag@v0.8.0
+      - uses: Kaikei-e/DocDag@v0.9.0
 ```
 
 Prefer to catch it before the push? Add the [pre-commit](https://pre-commit.com) hooks:
@@ -352,7 +352,7 @@ Prefer to catch it before the push? Add the [pre-commit](https://pre-commit.com)
 ```yaml
 repos:
   - repo: https://github.com/Kaikei-e/DocDag
-    rev: v0.8.0
+    rev: v0.9.0
     hooks:
       - id: docdag-validate      # any .md or docdag.yaml edit: the invariants
       - id: docdag-lint          # a docdag.yaml edit: the rules themselves
@@ -460,7 +460,9 @@ references:
 
 It asks for a date on every record, at least one tag where tags are written, the two MADR headings,
 no broken links in bodies, and a warning when a record claims to supersede another without ever
-mentioning it. After editing the file, check the rules and the corpus:
+mentioning it. Use `extend:` to add or replace named preset entries without copying whole lists,
+top-level `id:` for patterned single-kind identifiers, and `supersede_note:` to append a note to
+superseded predecessors. After editing the file, check the rules and the corpus:
 
 ```sh
 docdag lint && docdag validate
@@ -481,6 +483,9 @@ docdag prime
 # A record (by ID or file path), what it resolves to and its neighbourhood, capped at 400 tokens
 docdag context 0012 --budget 400 --format md
 
+# A specific section in full (never dropped; truncated with --budget 0 hint if large)
+docdag context 0012 --section Consequences
+
 # The decisions in force that touch one service (needs affected_services declared under fields:)
 docdag query --binding --where affected_services=contains:billing --fields id,title
 
@@ -489,8 +494,12 @@ docdag validate --touching docs/adr/0012-some-title.md
 ```
 
 This repository ships as a dual-native plugin for both **Claude Code** and **Antigravity (`agy`)**.
-It installs a shared skill, a `SessionStart` hook running `docdag prime`, non-blocking
-read guidance on managed paths, and edit-time validation (`validate --touching` / `lint`):
+It installs a shared skill (with pre-work and read-before-linking playbooks), thin `scripts/*.sh`
+shims delegating in-process to `docdag hook` (no `jq` required, with nested `docdag.yaml`
+discovery), a `SessionStart` hook running `docdag prime`, per-session/conversation deduplicated read
+and shell-probe (`grep`/`sed`/`cat`/`head`) guidance on managed paths (with optional
+`DOCDAG_HOOK_STRICT=1` enforcement for `Bash` in Claude Code), and edit-time validation
+(`validate --touching` / `lint`):
 
 ```sh
 # Claude Code
@@ -624,7 +633,7 @@ The `config`, `model` and `lint` packages are public, for a program that wants t
 configuration, validate it and write `docdag.yaml` without shelling out:
 
 ```sh
-go get github.com/Kaikei-e/DocDag@v0.8.0
+go get github.com/Kaikei-e/DocDag@v0.9.0
 ```
 
 ```go
@@ -642,7 +651,7 @@ The field names and YAML tags of `config.Config` are the contract;
 ## Documentation
 
 - [docs/commands.md](docs/commands.md) — every command (`validate`, `lint`, `resolve`, `query`,
-  `context`, `prime`, `export`, `stats`, `diff`, `new`), its flags, exit codes and output formats.
+  `context`, `prime`, `export`, `stats`, `diff`, `new`, `hook`), its flags, exit codes and output formats.
 - [docs/configuration.md](docs/configuration.md) — the `docdag.yaml` reference and both presets in
   full.
 - [docs/checks.md](docs/checks.md) — one entry per finding: what triggers it and what clears it.

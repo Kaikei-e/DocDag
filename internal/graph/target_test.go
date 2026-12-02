@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Kaikei-e/DocDag/config"
+	"github.com/Kaikei-e/DocDag/internal/parse"
 	"github.com/Kaikei-e/DocDag/model"
 )
 
@@ -341,4 +342,94 @@ func TestValidateRunsTheTargetCheck(t *testing.T) {
 	if ids := testFindingIDs(got, model.RuleStaleTarget); len(ids) != 1 {
 		t.Fatalf("stale target ids = %v, want the check to run as part of Validate", ids)
 	}
+}
+
+func TestLeafBreakersChecksPeriodsOnEitherEndpoint(t *testing.T) {
+	cfg := config.ADRPreset()
+	cfg.Kinds = map[string]config.KindSpec{
+		"legacy": {
+			Dir:          "docs/legacy",
+			ID:           `^LEG-\d{3}$`,
+			StatusValues: []string{config.StatusProposed, config.StatusAccepted, config.StatusSuperseded},
+		},
+		"clause": {
+			Dir:          "docs/clauses",
+			ID:           `^UZ-V-\d{3}$`,
+			StatusValues: []string{config.StatusProposed, config.StatusTrial, config.StatusAccepted, config.StatusSuperseded},
+			Period:       &config.PeriodSpec{From: config.FieldInForceFrom, Until: config.FieldInForceUntil},
+		},
+		"conform": {
+			Dir: "docs/conform",
+			ID:  `^conform/[a-z0-9-]+$`,
+		},
+	}
+	cfg.Edges = []config.EdgeSpec{
+		{
+			Name:      config.EdgeSupersedes.String(),
+			Key:       config.EdgeSupersedes.String(),
+			Acyclic:   true,
+			Direction: config.DirectionForward,
+			From:      []string{"legacy", "clause"},
+			To:        []string{"legacy", "clause"},
+		},
+		{
+			Name:      config.EdgeEnforces.String(),
+			Key:       config.EdgeEnforces.String(),
+			Direction: config.DirectionForward,
+			From:      []string{"conform"},
+			To:        []string{"legacy", "clause"},
+			Target:    &config.TargetCondition{LeafOf: config.EdgeSupersedes.String()},
+		},
+	}
+	cfg.DerivedEdges = nil
+	cfg.Projections = nil
+	cfg.Binding = ""
+	cfg.Rules = nil
+
+	t.Run("unperioded target is not broken by period-bearing successor before its start", func(t *testing.T) {
+		g := Build([]*parse.Document{
+			testKindDoc("legacy", "LEG-001", map[string]any{"status": config.StatusAccepted}),
+			testKindDoc("clause", "UZ-V-001", map[string]any{
+				"status":                config.StatusAccepted,
+				config.FieldInForceFrom: "2026-12-01",
+				"supersedes":            []any{"LEG-001"},
+			}),
+			testKindDoc("conform", "conform/leg-001", map[string]any{"enforces": []any{"LEG-001"}}),
+		}, cfg)
+
+		if got := CheckTargets(g, cfg, testDayOf(t, "2026-09-01")); len(got) != 0 {
+			t.Fatalf("CheckTargets before start = %+v, want none", got)
+		}
+		testAssertSingleFinding(t, CheckTargets(g, cfg, testDayOf(t, "2026-12-01")), model.RuleStaleTarget, model.SeverityError, "conform/leg-001")
+	})
+
+	t.Run("unperioded target is not broken by period-bearing trial successor", func(t *testing.T) {
+		g := Build([]*parse.Document{
+			testKindDoc("legacy", "LEG-001", map[string]any{"status": config.StatusAccepted}),
+			testKindDoc("clause", "UZ-V-001", map[string]any{
+				"status":     config.StatusTrial,
+				"supersedes": []any{"LEG-001"},
+			}),
+			testKindDoc("conform", "conform/leg-001", map[string]any{"enforces": []any{"LEG-001"}}),
+		}, cfg)
+
+		if got := CheckTargets(g, cfg, testDayOf(t, "2026-09-01")); len(got) != 0 {
+			t.Fatalf("CheckTargets with trial successor = %+v, want none", got)
+		}
+	})
+
+	t.Run("period-bearing target is not broken by unperioded proposed successor", func(t *testing.T) {
+		g := Build([]*parse.Document{
+			testKindDoc("clause", "UZ-V-001", map[string]any{"status": config.StatusAccepted}),
+			testKindDoc("legacy", "LEG-002", map[string]any{
+				"status":     config.StatusProposed,
+				"supersedes": []any{"UZ-V-001"},
+			}),
+			testKindDoc("conform", "conform/uz-v-001", map[string]any{"enforces": []any{"UZ-V-001"}}),
+		}, cfg)
+
+		if got := CheckTargets(g, cfg, testDayOf(t, "2026-09-01")); len(got) != 0 {
+			t.Fatalf("CheckTargets with proposed unperioded successor = %+v, want none", got)
+		}
+	})
 }

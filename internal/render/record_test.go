@@ -193,3 +193,76 @@ func TestWithFieldsReadsTheDeclaredKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordsEnvelopeJSON(t *testing.T) {
+	t.Run("wraps records with header metadata", func(t *testing.T) {
+		var buf bytes.Buffer
+		err := RecordsEnvelopeJSON(&buf, testRecords()[:1], Header{
+			PresetVersion: 3,
+			AsOf:          "2026-12-02",
+			At:            "origin/main",
+		})
+		if err != nil {
+			t.Fatalf("RecordsEnvelopeJSON: %v", err)
+		}
+		wantPrefix := "{\n  \"schema_version\": 1,\n  \"preset_version\": 3,\n  \"as_of\": \"2026-12-02\",\n  \"at\": \"origin/main\",\n  \"results\": ["
+		if !strings.HasPrefix(strings.TrimSpace(buf.String()), wantPrefix) {
+			t.Fatalf("envelope = %s, want prefix %q", buf.String(), wantPrefix)
+		}
+		var env RecordsEnvelope
+		if err := json.Unmarshal(buf.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if env.SchemaVersion != RecordsSchemaVersion || env.PresetVersion != 3 || env.AsOf != "2026-12-02" || env.At != "origin/main" {
+			t.Errorf("envelope header = %+v", env)
+		}
+		if len(env.Results) != 1 || env.Results[0].ID != "0001" {
+			t.Errorf("results = %+v, want [0001]", env.Results)
+		}
+	})
+
+	t.Run("writes empty results array and omits empty optional header fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := RecordsEnvelopeJSON(&buf, nil, Header{}); err != nil {
+			t.Fatalf("RecordsEnvelopeJSON: %v", err)
+		}
+		want := "{\n  \"schema_version\": 1,\n  \"results\": []\n}\n"
+		if buf.String() != want {
+			t.Errorf("envelope = %q, want %q", buf.String(), want)
+		}
+	})
+
+	t.Run("propagates writer error", func(t *testing.T) {
+		if err := RecordsEnvelopeJSON(failingWriter{}, testRecords(), Header{}); err == nil {
+			t.Error("RecordsEnvelopeJSON err = nil, want write failure surfaced")
+		}
+	})
+}
+
+func TestWithPending(t *testing.T) {
+	t.Run("attaches pending to single record", func(t *testing.T) {
+		records := WithPending(
+			[]Record{{ID: "0001"}},
+			[]graph.PendingSuccessor{{ID: "0002", Predecessor: "0001", Status: "proposed"}},
+		)
+		if len(records[0].Pending) != 1 || records[0].Pending[0].ID != "0002" {
+			t.Errorf("pending = %+v, want 0002", records[0].Pending)
+		}
+	})
+
+	t.Run("matches pending to predecessor across multiple records and falls back when unmatched", func(t *testing.T) {
+		records := WithPending(
+			[]Record{{ID: "0001"}, {ID: "0002"}},
+			[]graph.PendingSuccessor{
+				{ID: "0003", Predecessor: "0002", Status: "proposed"},
+				{ID: "0004", Predecessor: "0099", Status: "proposed"},
+			},
+		)
+		if len(records[0].Pending) != 1 || records[0].Pending[0].ID != "0004" {
+			t.Errorf("0001 pending = %+v, want [0004]", records[0].Pending)
+		}
+		if len(records[1].Pending) != 2 || records[1].Pending[0].ID != "0003" || records[1].Pending[1].ID != "0004" {
+			t.Errorf("0002 pending = %+v, want [0003, 0004]", records[1].Pending)
+		}
+	})
+}

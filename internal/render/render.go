@@ -48,10 +48,16 @@ type NodeLinkEdge struct {
 	Attrs  map[string]string `json:"attrs,omitempty"`
 }
 
+// NodeLinkSchemaVersion is the version of the JSON export `docdag export --format json` writes.
+const NodeLinkSchemaVersion = 1
+
 // NodeLink is the node-link JSON document.
 type NodeLink struct {
-	Nodes []NodeLinkNode `json:"nodes"`
-	Links []NodeLinkEdge `json:"links"`
+	SchemaVersion int            `json:"schema_version"`
+	PresetVersion int            `json:"preset_version,omitempty"`
+	At            string         `json:"at,omitempty"`
+	Nodes         []NodeLinkNode `json:"nodes"`
+	Links         []NodeLinkEdge `json:"links"`
 }
 
 // Label formats a node label as "<id> <title>", truncated to limit characters
@@ -120,10 +126,19 @@ func DOT(w io.Writer, g *model.Graph, opts Options) error {
 
 // NodeLinkJSON renders the typed graph as node-link JSON.
 func NodeLinkJSON(w io.Writer, g *model.Graph, opts Options) error {
+	return NodeLinkJSONWithHeader(w, g, opts, Header{})
+}
+
+// NodeLinkJSONWithHeader renders the typed graph as versioned node-link JSON
+// headed by the preset revision and source revision.
+func NodeLinkJSONWithHeader(w io.Writer, g *model.Graph, opts Options, header Header) error {
 	v := newView(g, opts)
 	doc := NodeLink{
-		Nodes: make([]NodeLinkNode, 0, len(v.nodes)),
-		Links: []NodeLinkEdge{},
+		SchemaVersion: NodeLinkSchemaVersion,
+		PresetVersion: header.PresetVersion,
+		At:            header.At,
+		Nodes:         make([]NodeLinkNode, 0, len(v.nodes)),
+		Links:         []NodeLinkEdge{},
 	}
 	for _, n := range v.nodes {
 		doc.Nodes = append(doc.Nodes, NodeLinkNode{ID: n.ID, Title: n.Title, Status: n.Status, Path: n.Path})

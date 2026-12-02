@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -403,6 +404,36 @@ func TestContextJapaneseHeadingAndExplicitMissingSection(t *testing.T) {
 	}
 }
 
+func TestContextExplicitSectionReturnsFullSectionIncludingTables(t *testing.T) {
+	dir := writeDocs(t, map[string]string{
+		"0001-base.md": "---\ntitle: Base\nstatus: accepted\ndate: 2026-09-01\n---\n\n# 0001\n\n## Budget\n\nBase first paragraph.\n\n| Code | Limit |\n| --- | --- |\n| B1 | 10 |\n",
+		"0002-ops.md":  "---\ntitle: Operational budget\nstatus: accepted\ndate: 2026-09-02\ndepends-on:\n  - \"0001\"\n---\n\n# 0002\n\n## Budget\n\nException codes are fixed.\n\n| Code | Meaning |\n| --- | --- |\n| E001 | timeout |\n| E002 | rate limit |\n\n## Consequences\n\nOther section.\n",
+	})
+
+	got := run(t, "context", "0002", "--section", "Budget", "--dir", dir)
+	assertExit(t, got, 0)
+	for _, want := range []string{
+		"    Exception codes are fixed.",
+		"    | Code | Meaning |",
+		"    | E001 | timeout |",
+		"    | E002 | rate limit |",
+		"    Base first paragraph.",
+	} {
+		if !strings.Contains(got.stdout, want) {
+			t.Errorf("stdout missing %q\ngot:\n%s", want, got.stdout)
+		}
+	}
+	if strings.Contains(got.stdout, "Other section.") {
+		t.Errorf("stdout leaked next section:\n%s", got.stdout)
+	}
+	if strings.Contains(got.stdout, "| B1 | 10 |") {
+		t.Errorf("stdout unexpectedly expanded neighbour table:\n%s", got.stdout)
+	}
+	if strings.Contains(got.stdout, "\n    \n") {
+		t.Errorf("stdout emitted trailing spaces on blank line inside excerpt:\n%q", got.stdout)
+	}
+}
+
 func TestContextAndCommandsResolveByManagedFilePath(t *testing.T) {
 	t.Run("adr corpus by file path", func(t *testing.T) {
 		root := writeDocs(t, map[string]string{
@@ -529,5 +560,130 @@ func TestActionableErrorHintsAndHelpExamples(t *testing.T) {
 		if !strings.Contains(got.stdout, "Examples:") {
 			t.Errorf("%v help output missing Examples section:\n%s", sub, got.stdout)
 		}
+	}
+}
+
+func TestContextAtRevisionIgnoresWorkingTreeBodyChanges(t *testing.T) {
+	rel := filepath.Join("docs", "adr", "0001-first.md")
+	dir := gitRepo(t, map[string]string{
+		rel: "---\ntitle: First\nstatus: accepted\ndate: 2026-09-01\n---\n\n# First\n\n## Decision\n\nCommitted decision.\n",
+	})
+	t.Chdir(dir)
+
+	// Mutate the working tree without committing.
+	docPath := filepath.Join(dir, rel)
+	edited := "---\ntitle: First\nstatus: accepted\ndate: 2026-09-01\n---\n\n# First\n\n## Decision\n\nUncommitted working tree edit.\n"
+	if err := os.WriteFile(docPath, []byte(edited), 0o600); err != nil {
+		t.Fatalf("write working tree edit: %v", err)
+	}
+
+	got := run(t, "context", "0001", "--at", "HEAD")
+	assertExit(t, got, 0)
+	if !strings.Contains(got.stdout, "Committed decision.") {
+		t.Errorf("context --at HEAD = %q, want committed body", got.stdout)
+	}
+	if strings.Contains(got.stdout, "Uncommitted working tree edit.") {
+		t.Errorf("context --at HEAD leaked working tree edit:\n%s", got.stdout)
+	}
+}
+
+func TestContextExplicitSectionBudgetTruncationAndJSON(t *testing.T) {
+	longLines := make([]string, 25)
+	for i := range longLines {
+		longLines[i] = "A line of prose inside the requested section that contributes tokens."
+	}
+	dir := writeDocs(t, map[string]string{
+		"0001-base.md": "---\ntitle: Base\nstatus: accepted\ndate: 2026-09-01\n---\n\n# Base\n\n## Decision\n\nBase neighbour excerpt.\n",
+		"0002-main.md": "---\ntitle: Main\nstatus: accepted\ndate: 2026-09-02\ndepends-on:\n  - \"0001\"\n---\n\n# Main\n\n## Decision\n\n" + strings.Join(longLines, "\n") + "\n",
+	})
+
+	textOut := run(t, "context", "0002", "--section", "Decision", "--budget", "100", "--dir", dir)
+	assertExit(t, textOut, 0)
+	for _, want := range []string{
+		"A line of prose inside the requested section",
+		"[truncated to fit --budget 100; pass --budget 0 for full section]",
+		"pass --budget 0",
+	} {
+		if !strings.Contains(textOut.stdout, want) {
+			t.Errorf("text output missing %q:\n%s", want, textOut.stdout)
+		}
+	}
+	if strings.Contains(textOut.stdout, "Base neighbour excerpt.") {
+		t.Errorf("neighbour excerpt should be dropped before truncating ref:\n%s", textOut.stdout)
+	}
+
+	mdOut := run(t, "context", "0002", "--section", "Decision", "--budget", "100", "--format", "md", "--dir", dir)
+	assertExit(t, mdOut, 0)
+	if !strings.Contains(mdOut.stdout, "Budget: 100 tokens,") || !strings.Contains(mdOut.stdout, "pass --budget 0") {
+		t.Errorf("markdown output missing budget footer hint:\n%s", mdOut.stdout)
+	}
+
+	jsonOut := run(t, "context", "0002", "--section", "Decision", "--budget", "100", "--format", "json", "--dir", dir)
+	assertExit(t, jsonOut, 0)
+	b := decodeJSON[brief.Brief](t, jsonOut.stdout)
+	if b.SchemaVersion != 2 {
+		t.Errorf("schema_version = %d, want 2", b.SchemaVersion)
+	}
+	if !b.Ref.Truncated {
+		t.Errorf("ref.truncated = false, want true")
+	}
+	if !strings.Contains(jsonOut.stdout, `"truncated": true`) {
+		t.Errorf("json missing truncated flag:\n%s", jsonOut.stdout)
+	}
+	if b.Budget.Degraded != 1 {
+		t.Errorf("budget.degraded = %d, want 1", b.Budget.Degraded)
+	}
+}
+
+func TestContextExplicitSectionWithManyNeighboursPreservesRefAllowance(t *testing.T) {
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = strings.Repeat("あ", 95) + "行" + string([]byte{'0' + byte(i/10), '0' + byte(i%10)}) + "。"
+	}
+	files := map[string]string{
+		"0001-ref.md": "---\ntitle: DocDag を規範文書向けプリセットで拡張する設計決定\nstatus: accepted\ndate: 2026-09-01\n---\n\n# 0001\n\n## 決定\n\n" +
+			strings.Join(lines, "\n") + "\n",
+	}
+	const neighbourCount = 12
+	for i := 2; i <= neighbourCount+1; i++ {
+		id := string([]byte{'0' + byte(i/1000), '0' + byte((i/100)%10), '0' + byte((i/10)%10), '0' + byte(i%10)})
+		files[id+"-neighbour.md"] = "---\ntitle: 辺の合成に関する不変量と有効期間の射影規則を検査する長い日本語タイトルの記録\nstatus: accepted\ndate: 2026-09-02\ndepends-on:\n  - \"0001\"\n---\n\n# " + id + "\n\n## 決定\n\n隣接ノードの決定抜粋。\n"
+	}
+	dir := writeDocs(t, files)
+
+	out300 := run(t, "context", "0001", "--section", "決定", "--budget", "300", "--dir", dir)
+	assertExit(t, out300, 0)
+	if !strings.Contains(out300.stdout, lines[0]) {
+		t.Errorf("budget 300 missing first Japanese line:\n%s", out300.stdout)
+	}
+	if !strings.Contains(out300.stdout, "[truncated to fit --budget 300; pass --budget 0 for full section]") {
+		t.Errorf("budget 300 missing truncation marker:\n%s", out300.stdout)
+	}
+	if strings.Contains(out300.stdout, "隣接ノードの決定抜粋。") {
+		t.Errorf("budget 300 leaked neighbour excerpt:\n%s", out300.stdout)
+	}
+	if !strings.Contains(out300.stdout, "0013  辺の合成に関する不変量") {
+		t.Errorf("budget 300 dropped neighbour header line:\n%s", out300.stdout)
+	}
+
+	out400 := run(t, "context", "0001", "--section", "決定", "--budget", "400", "--dir", dir)
+	assertExit(t, out400, 0)
+	if !strings.Contains(out400.stdout, lines[4]) {
+		t.Errorf("budget 400 missing 5th line of section (expected larger allowance than 300):\n%s", out400.stdout)
+	}
+	if !strings.Contains(out400.stdout, "[truncated to fit --budget 400; pass --budget 0 for full section]") {
+		t.Errorf("budget 400 missing truncation marker:\n%s", out400.stdout)
+	}
+
+	outDefault := run(t, "context", "0001", "--section", "決定", "--dir", dir)
+	assertExit(t, outDefault, 0)
+	if !strings.Contains(outDefault.stdout, lines[len(lines)-1]) {
+		t.Errorf("default budget truncated 1500-token Japanese section:\n%s", outDefault.stdout)
+	}
+	if strings.Contains(outDefault.stdout, "[truncated to fit") {
+		t.Errorf("default budget unexpectedly emitted truncation marker:\n%s", outDefault.stdout)
+	}
+	if !strings.Contains(outDefault.stdout, "12 entries without an excerpt") {
+		t.Errorf("default budget missing degraded neighbour summary:\n%s", outDefault.stdout)
 	}
 }

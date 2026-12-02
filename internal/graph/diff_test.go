@@ -43,7 +43,7 @@ func TestDiffIdenticalGraphs(t *testing.T) {
 	target := diffTestBuild(t, cfg, files)
 
 	d := Diff(base, target, cfg, time.Time{})
-	if len(d.Edges.Added) != 0 || len(d.Edges.Removed) != 0 {
+	if len(d.Edges.Added) != 0 || len(d.Edges.Removed) != 0 || len(d.Edges.Changed) != 0 {
 		t.Errorf("edges = %+v, want empty", d.Edges)
 	}
 	if len(d.Status) != 0 {
@@ -179,3 +179,104 @@ func TestDiffRespectsAsOfForBindingDelta(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestDiffTracksEdgeAttributeChanges(t *testing.T) {
+	t.Run("reports modified, added, and removed attributes sorted by type, from, to", func(t *testing.T) {
+		cfg := testAttrsConfig()
+		base := diffTestBuild(t, cfg, map[string]string{
+			"docs/adr/0001-clause.md":    "---\ntitle: Clause 1\nstatus: accepted\ndate: 2025-01-01\n---\n",
+			"docs/adr/0002-clause.md":    "---\ntitle: Clause 2\nstatus: accepted\ndate: 2025-01-02\n---\n",
+			"docs/adr/0003-sup.md":       "---\ntitle: Sup\nstatus: accepted\nsupersedes:\n  - ref: \"0001\"\n    reason: conflict\ndate: 2025-01-03\n---\n",
+			"docs/adr/0004-measure.md":   "---\ntitle: Measure\nstatus: accepted\nmeasures:\n  - ref: \"0001\"\n    agreement: 0.8\n    model: sonnet\n    expires: \"2026-01-01\"\n  - ref: \"0002\"\n    agreement: 0.7\n    model: haiku\ndate: 2025-01-04\n---\n",
+			"docs/adr/0005-unchanged.md": "---\ntitle: Unchanged\nstatus: accepted\nsupersedes:\n  - ref: \"0002\"\n    reason: vocabulary\ndate: 2025-01-05\n---\n",
+		})
+		target := diffTestBuild(t, cfg, map[string]string{
+			"docs/adr/0001-clause.md":    "---\ntitle: Clause 1\nstatus: accepted\ndate: 2025-01-01\n---\n",
+			"docs/adr/0002-clause.md":    "---\ntitle: Clause 2\nstatus: accepted\ndate: 2025-01-02\n---\n",
+			"docs/adr/0003-sup.md":       "---\ntitle: Sup\nstatus: accepted\nsupersedes:\n  - ref: \"0001\"\n    reason: recurrence\ndate: 2025-01-03\n---\n",
+			"docs/adr/0004-measure.md":   "---\ntitle: Measure\nstatus: accepted\nmeasures:\n  - ref: \"0001\"\n    agreement: 0.92\n    model: sonnet\n  - ref: \"0002\"\n    agreement: 0.7\n    model: haiku\n    expires: \"2027-01-01\"\ndate: 2025-01-04\n---\n",
+			"docs/adr/0005-unchanged.md": "---\ntitle: Unchanged\nstatus: accepted\nsupersedes:\n  - ref: \"0002\"\n    reason: vocabulary\ndate: 2025-01-05\n---\n",
+		})
+
+		d := Diff(base, target, cfg, time.Time{})
+
+		if len(d.Edges.Added) != 0 || len(d.Edges.Removed) != 0 {
+			t.Fatalf("added/removed = %+v, want empty", d.Edges)
+		}
+		want := []EdgeAttrChange{
+			{
+				Type:     testEdgeMeasures,
+				From:     "0004",
+				To:       "0001",
+				Before:   map[string]string{"agreement": "0.8", "model": "sonnet", "expires": "2026-01-01"},
+				After:    map[string]string{"agreement": "0.92", "model": "sonnet"},
+				Location: model.Location{Path: "docs/adr/0004-measure.md", Line: 4},
+			},
+			{
+				Type:     testEdgeMeasures,
+				From:     "0004",
+				To:       "0002",
+				Before:   map[string]string{"agreement": "0.7", "model": "haiku"},
+				After:    map[string]string{"agreement": "0.7", "model": "haiku", "expires": "2027-01-01"},
+				Location: model.Location{Path: "docs/adr/0004-measure.md", Line: 4},
+			},
+			{
+				Type:     config.EdgeSupersedes,
+				From:     "0003",
+				To:       "0001",
+				Before:   map[string]string{"reason": "conflict"},
+				After:    map[string]string{"reason": "recurrence"},
+				Location: model.Location{Path: "docs/adr/0003-sup.md", Line: 4},
+			},
+		}
+		if !reflect.DeepEqual(d.Edges.Changed, want) {
+			t.Errorf("changed = %+v, want %+v", d.Edges.Changed, want)
+		}
+	})
+
+	t.Run("treats nil and empty attribute maps as equal", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		base := testGraph(
+			[]*model.Node{testNode("0001", "accepted"), testNode("0002", "accepted")},
+			[]model.Edge{{From: "0002", To: "0001", Type: config.EdgeDependsOn, Attrs: nil}},
+			nil,
+		)
+		target := testGraph(
+			[]*model.Node{testNode("0001", "accepted"), testNode("0002", "accepted")},
+			[]model.Edge{{From: "0002", To: "0001", Type: config.EdgeDependsOn, Attrs: map[string]string{}}},
+			nil,
+		)
+
+		d := Diff(base, target, cfg, time.Time{})
+		if len(d.Edges.Changed) != 0 {
+			t.Errorf("changed = %+v, want empty", d.Edges.Changed)
+		}
+	})
+
+	t.Run("records transition from no attributes to attributes", func(t *testing.T) {
+		cfg := testAttrsConfig()
+		base := testGraph(
+			[]*model.Node{testNode("0001", "accepted"), testNode("0002", "accepted")},
+			[]model.Edge{{From: "0002", To: "0001", Type: config.EdgeSupersedes, Origin: model.OriginDerived}},
+			nil,
+		)
+		target := testGraph(
+			[]*model.Node{testNode("0001", "accepted"), testNode("0002", "accepted")},
+			[]model.Edge{{From: "0002", To: "0001", Type: config.EdgeSupersedes, Origin: model.OriginStructured, Attrs: map[string]string{"reason": "conflict"}}},
+			nil,
+		)
+
+		d := Diff(base, target, cfg, time.Time{})
+		want := []EdgeAttrChange{{
+			Type:     config.EdgeSupersedes,
+			From:     "0002",
+			To:       "0001",
+			Before:   nil,
+			After:    map[string]string{"reason": "conflict"},
+			Location: model.Location{Path: "0002.md", Line: testSupersedesLine},
+		}}
+		if !reflect.DeepEqual(d.Edges.Changed, want) {
+			t.Errorf("changed = %+v, want %+v", d.Edges.Changed, want)
+		}
+	})
+}

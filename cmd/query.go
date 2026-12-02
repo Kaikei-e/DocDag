@@ -46,11 +46,16 @@ func newQueryCmd() *cobra.Command {
 	addAsOfFlag(cmd, "today")
 	addAtFlag(cmd)
 	addFieldsFlag(cmd)
+	addEnvelopeFlag(cmd)
 	return cmd
 }
 
 func runQuery(cmd *cobra.Command, args []string) error {
 	format, err := outputFormat(cmd, formatText, formatJSON)
+	if err != nil {
+		return err
+	}
+	envelope, err := envelopeFlag(cmd, format)
 	if err != nil {
 		return err
 	}
@@ -118,9 +123,15 @@ func runQuery(cmd *cobra.Command, args []string) error {
 	}
 	out := cmd.OutOrStdout()
 
+	header := render.Header{PresetVersion: cfg.PresetVersion, AsOf: graph.AsOfDay(asOf), At: c.at}
+
 	if binding {
-		if err := requireSupersedes(cfg); err != nil {
-			return err
+		// Only the built-in default binding projection walks supersedes; a
+		// custom binding: projection defines its own membership.
+		if _, ok := cfg.BindingProjection(); !ok {
+			if err := requireSupersedes(cfg); err != nil {
+				return err
+			}
 		}
 		ids := graph.BindingSet(g, cfg, asOf)
 		if len(where) > 0 {
@@ -128,7 +139,7 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		}
 		base := render.Records(g, ids)
 		if format == formatJSON {
-			err = render.RecordsJSON(out, withAllColumns(g, cfg, base, asOf))
+			err = writeRecordsJSON(out, withAllColumns(g, cfg, base, asOf), envelope, header)
 		} else {
 			// The binding set has a default column set of its own, which a caller
 			// naming columns replaces like any other default.
@@ -166,7 +177,7 @@ func runQuery(cmd *cobra.Command, args []string) error {
 	}
 	base := render.QueryRecords(g, results)
 	if format == formatJSON {
-		err = render.RecordsJSON(out, withAllColumns(g, cfg, base, asOf))
+		err = writeRecordsJSON(out, withAllColumns(g, cfg, base, asOf), envelope, header)
 	} else {
 		err = render.RecordsText(out, withColumns(g, cfg, base, fields, asOf), fields)
 	}

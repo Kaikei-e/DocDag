@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +14,34 @@ import (
 	"github.com/Kaikei-e/DocDag/model"
 )
 
-const flagFields = "fields"
+const (
+	flagFields   = "fields"
+	flagEnvelope = "envelope"
+)
+
+// addEnvelopeFlag declares the opt-in --envelope flag on listing commands.
+func addEnvelopeFlag(cmd *cobra.Command) {
+	cmd.Flags().Bool(flagEnvelope, false, "wrap JSON results in a versioned envelope object (requires --format json)")
+}
+
+// envelopeFlag reads --envelope and rejects it when --format is not json.
+func envelopeFlag(cmd *cobra.Command, format string) (bool, error) {
+	envelope, err := cmd.Flags().GetBool(flagEnvelope)
+	if err != nil {
+		return false, usageErr("%v", err)
+	}
+	if envelope && format != formatJSON {
+		return false, usageErr("--%s requires --%s %s", flagEnvelope, flagFormat, formatJSON)
+	}
+	return envelope, nil
+}
+
+func writeRecordsJSON(w io.Writer, records []render.Record, envelope bool, header render.Header) error {
+	if envelope {
+		return render.RecordsEnvelopeJSON(w, records, header)
+	}
+	return render.RecordsJSON(w, records)
+}
 
 // addFieldsFlag declares the field selection a listing command answers in.
 func addFieldsFlag(cmd *cobra.Command) {

@@ -1,6 +1,7 @@
 package vcs
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -367,6 +368,59 @@ func TestRepoFile(t *testing.T) {
 	})
 }
 
+func TestRepoFileAt(t *testing.T) {
+	dir := testRepo(t, map[string]string{
+		"docdag.yaml":                 "preset: adr\n",
+		"docs/adr/0001-a-decision.md": "# A decision\n",
+	})
+	repo, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	head := strings.TrimSpace(testGit(t, dir, "rev-parse", "HEAD"))
+
+	t.Run("a present file returns its contents and ok=true", func(t *testing.T) {
+		testWrite(t, dir, map[string]string{"docdag.yaml": "preset: custom\n"})
+
+		got, ok, err := repo.FileAt(head, "docdag.yaml")
+		if err != nil {
+			t.Fatalf("FileAt: %v", err)
+		}
+		if !ok {
+			t.Fatal("FileAt ok = false, want true")
+		}
+		if string(got) != "preset: adr\n" {
+			t.Fatalf("FileAt = %q, want committed contents", got)
+		}
+	})
+
+	t.Run("an absent path returns ok=false with no error", func(t *testing.T) {
+		got, ok, err := repo.FileAt(head, "missing.yaml")
+		if err != nil {
+			t.Fatalf("FileAt: %v", err)
+		}
+		if ok {
+			t.Fatalf("FileAt ok = true (%q), want false", got)
+		}
+	})
+
+	t.Run("a directory path returns ok=false with no error", func(t *testing.T) {
+		got, ok, err := repo.FileAt(head, "docs")
+		if err != nil {
+			t.Fatalf("FileAt: %v", err)
+		}
+		if ok {
+			t.Fatalf("FileAt ok = true (%q), want false for a directory", got)
+		}
+	})
+
+	t.Run("an unknown revision is an error", func(t *testing.T) {
+		if _, ok, err := repo.FileAt("no-such-revision", "docdag.yaml"); err == nil || ok {
+			t.Fatalf("FileAt = (ok=%v, err=%v), want error and ok=false", ok, err)
+		}
+	})
+}
+
 func TestRepoFiles(t *testing.T) {
 	dir := testRepo(t, map[string]string{
 		"docs/adr/0001-a-decision.md":     "# A decision\n",
@@ -506,6 +560,159 @@ func TestRepoCheckout(t *testing.T) {
 	t.Run("a revision git cannot resolve is an error", func(t *testing.T) {
 		if _, err := repo.Checkout("no-such-revision", map[string]string{"": filepath.Join(dir, "spec", "clauses")}); err == nil {
 			t.Fatal("Checkout succeeded on a revision that does not exist, want an error")
+		}
+	})
+
+	t.Run("identical contents in two files are both materialized", func(t *testing.T) {
+		same := "# Identical\n\nShared body.\n"
+		d := testRepo(t, map[string]string{
+			"docs/a/first.md":  same,
+			"docs/b/second.md": same,
+		})
+		r, err := Open(d)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		tree, err := r.Checkout("HEAD", map[string]string{
+			"a": filepath.Join(d, "docs", "a"),
+			"b": filepath.Join(d, "docs", "b"),
+		})
+		if err != nil {
+			t.Fatalf("Checkout: %v", err)
+		}
+		defer func() { _ = tree.Close() }()
+
+		for _, rel := range []string{"docs/a/first.md", "docs/b/second.md"} {
+			got, err := os.ReadFile(filepath.Join(tree.Root(), filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if string(got) != same {
+				t.Errorf("%s = %q, want %q", rel, got, same)
+			}
+		}
+	})
+
+	t.Run("file names with spaces and non-ASCII are preserved", func(t *testing.T) {
+		files := map[string]string{
+			"docs/adr/0001 with spaces.md":  "# Spaces\n",
+			"docs/adr/0002-日本語ファイル.md":      "# Japanese\n",
+			"docs/adr/sub dir/0003-café.md": "# Cafe\n",
+		}
+		d := testRepo(t, files)
+		r, err := Open(d)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		tree, err := r.Checkout("HEAD", map[string]string{"adr": filepath.Join(d, "docs", "adr")})
+		if err != nil {
+			t.Fatalf("Checkout: %v", err)
+		}
+		defer func() { _ = tree.Close() }()
+
+		for rel, want := range files {
+			got, err := os.ReadFile(filepath.Join(tree.Root(), filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if string(got) != want {
+				t.Errorf("%s = %q, want %q", rel, got, want)
+			}
+		}
+	})
+
+	t.Run("symlinks are skipped", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks need a privilege on Windows")
+		}
+		d := t.TempDir()
+		testGit(t, d, "init", "--quiet")
+		testWrite(t, d, map[string]string{"docs/adr/0001-real.md": "# Real\n"})
+		if err := os.Symlink("0001-real.md", filepath.Join(d, "docs", "adr", "0002-link.md")); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		testGit(t, d, "add", "-A")
+		testCommit(t, d, "with symlink")
+
+		r, err := Open(d)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		tree, err := r.Checkout("HEAD", map[string]string{"adr": filepath.Join(d, "docs", "adr")})
+		if err != nil {
+			t.Fatalf("Checkout: %v", err)
+		}
+		defer func() { _ = tree.Close() }()
+
+		if _, err := os.Stat(filepath.Join(tree.Dirs()["adr"], "0001-real.md")); err != nil {
+			t.Errorf("real file missing: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(tree.Dirs()["adr"], "0002-link.md")); !os.IsNotExist(err) {
+			t.Errorf("symlink lstat = %v, want symlink skipped", err)
+		}
+	})
+
+	t.Run("large corpus of 320 files checks out without pipe deadlock", func(t *testing.T) {
+		files := make(map[string]string, 320)
+		for i := range 320 {
+			name := fmt.Sprintf("docs/adr/%04d-doc.md", i)
+			files[name] = fmt.Sprintf("# Doc %04d\n\nContent %d\n", i, i)
+		}
+		d := testRepo(t, files)
+		r, err := Open(d)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		tree, err := r.Checkout("HEAD", map[string]string{"adr": filepath.Join(d, "docs", "adr")})
+		if err != nil {
+			t.Fatalf("Checkout: %v", err)
+		}
+		defer func() { _ = tree.Close() }()
+
+		entries, err := os.ReadDir(tree.Dirs()["adr"])
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		if len(entries) != 320 {
+			t.Fatalf("got %d files, want 320", len(entries))
+		}
+		for _, sample := range []int{0, 159, 319} {
+			rel := fmt.Sprintf("docs/adr/%04d-doc.md", sample)
+			got, err := os.ReadFile(filepath.Join(tree.Root(), filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if string(got) != files[rel] {
+				t.Errorf("%s = %q, want %q", rel, got, files[rel])
+			}
+		}
+	})
+}
+
+func TestParseLSTree(t *testing.T) {
+	t.Run("rejects paths with dot-dot components", func(t *testing.T) {
+		for _, bad := range []string{"../escape.md", "docs/../escape.md", "docs/..", ".."} {
+			raw := []byte("100644 blob e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\t" + bad + "\x00")
+			if _, err := parseLSTree(raw); err == nil {
+				t.Errorf("parseLSTree(%q) succeeded, want error", bad)
+			}
+		}
+	})
+
+	t.Run("skips symlinks and submodules while keeping blobs", func(t *testing.T) {
+		raw := []byte(strings.Join([]string{
+			"120000 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tdocs/link.md",
+			"160000 commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tdocs/submod",
+			"040000 tree cccccccccccccccccccccccccccccccccccccccc\tdocs/subdir",
+			"100644 blob dddddddddddddddddddddddddddddddddddddddd\tdocs/..literal.md",
+		}, "\x00") + "\x00")
+		got, err := parseLSTree(raw)
+		if err != nil {
+			t.Fatalf("parseLSTree: %v", err)
+		}
+		want := []blobEntry{{path: "docs/..literal.md", oid: "dddddddddddddddddddddddddddddddddddddddd"}}
+		if !slices.Equal(got, want) {
+			t.Fatalf("parseLSTree = %+v, want %+v", got, want)
 		}
 	})
 }

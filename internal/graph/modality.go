@@ -270,13 +270,20 @@ func exceptsIndex(g *model.Graph, cfg config.Config, periods Periods) map[edgeKe
 // so an excepts edge pointing at a MUST or a MUST_NOT records something that
 // cannot happen. It is a finding of its own rather than the edge's `target:`
 // because what is wrong is the exception, not a target gone stale.
-func CheckExceptsStrict(g *model.Graph, cfg config.Config) []model.Finding {
+func CheckExceptsStrict(g *model.Graph, cfg config.Config, asOf ...time.Time) []model.Finding {
+	return checkExceptsStrict(g, cfg, EvalPeriods(g, cfg, optionalAsOf(asOf)))
+}
+
+func checkExceptsStrict(g *model.Graph, cfg config.Config, periods Periods) []model.Finding {
 	findings := []model.Finding{}
 	spec, declared := cfg.Edge(config.EdgeExcepts)
 	if !declared {
 		return findings
 	}
 	for _, e := range g.EdgesOfType(model.EdgeType(spec.Name)) {
+		if !carriesWeight(periods, e) {
+			continue
+		}
 		target, known := g.Node(e.To)
 		if !known {
 			continue

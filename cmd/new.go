@@ -19,6 +19,8 @@ import (
 const (
 	flagSupersedes = "supersedes"
 	flagDependsOn  = "depends-on"
+	flagEdgeAttr   = "edge-attr"
+	flagRetract    = "retract"
 	flagDryRun     = "dry-run"
 	flagID         = "id"
 	flagKind       = "kind"
@@ -28,23 +30,33 @@ const (
 func newNewCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "new <title>",
-		Short: "Create the next document and mark the ones it supersedes",
+		Short: "Create the next document from the corpus configuration",
 		Long: "Create a new managed document with the next available identifier (or --id),\n" +
-			"populate its frontmatter template, and update superseded predecessors.\n\n" +
-			"On a multi-kind corpus, pass --kind (and --id when the kind uses a custom\n" +
-			"ID pattern). Pass --fixture <rule> instead of a title to scaffold lint test\n" +
-			"fixtures for a configured rule.",
+			"populate its frontmatter template and any requested edges or retractions.\n\n" +
+			"Superseded predecessors are rewritten to status: superseded only when the new\n" +
+			"document opens in a binding status (e.g. accepted). When it opens non-binding\n" +
+			"(e.g. proposed), predecessors are left untouched until the successor is\n" +
+			"promoted and validate reports status_drift.\n\n" +
+			"Use --edge <type>=<ref> for any declared edge type (--supersedes and\n" +
+			"--depends-on are shorthands), --edge-attr for edge attributes, and --retract\n" +
+			"for retracts: entries. On a multi-kind corpus pass --kind, and pass --id\n" +
+			"whenever the corpus or kind declares a custom id pattern. Pass --fixture <rule>\n" +
+			"instead of a title to scaffold lint test fixtures for a configured rule.",
 		Example: "  docdag new \"Use connection pooling\"\n" +
 			"  docdag new \"Move thumbnails to object storage\" --supersedes 0002 --depends-on 0001\n" +
-			"  docdag new \"Every claim carries evidence\" --kind clause --id UZ-V-007 --dry-run\n" +
+			"  docdag new \"Replace clause\" --kind clause --id UZ-V-007 --edge supersedes=UZ-V-001 --edge-attr supersedes.reason=conflict\n" +
+			"  docdag new \"Correct link\" --retract 0002,depends-on,0001\n" +
 			"  docdag new --fixture orphan_must",
 		// A title is what a document is created from, and --fixture creates a
 		// rule's fixture instead, whose documents are named after the rule.
 		Args: cobra.MaximumNArgs(1),
 		RunE: runNew,
 	}
-	cmd.Flags().StringArray(flagSupersedes, nil, "reference this document supersedes (repeatable)")
-	cmd.Flags().StringArray(flagDependsOn, nil, "reference this document depends on (repeatable)")
+	cmd.Flags().StringArray(flagSupersedes, nil, "shorthand for --edge supersedes=<ref> (repeatable)")
+	cmd.Flags().StringArray(flagDependsOn, nil, "shorthand for --edge depends-on=<ref> (repeatable)")
+	cmd.Flags().StringArray(flagEdge, nil, "declared edge to add as <type>=<ref> (repeatable)")
+	cmd.Flags().StringArray(flagEdgeAttr, nil, "edge attribute as <type>.<key>=<value> or <type>@<ref>.<key>=<value> (repeatable)")
+	cmd.Flags().StringArray(flagRetract, nil, "retracts: entry as <from>,<edge>,<to> (repeatable)")
 	cmd.Flags().Bool(flagDryRun, false, "print what would be written and write nothing")
 	cmd.Flags().String(flagID, "", "identifier to create the document under, instead of the next free one")
 	cmd.Flags().String(flagKind, "", "kind of document to create, on a corpus that declares kinds")
@@ -53,11 +65,11 @@ func newNewCmd() *cobra.Command {
 	return cmd
 }
 
-// checkKind holds --kind to the corpus it was given for. Which kind to create,
-// under which identity rules and from which template, is a question a
-// multi-kind corpus has no default answer to, and guessing one would write a
-// document into the wrong directory; a corpus that declares no kinds has no
-// name to answer with at all.
+// checkKind holds --kind and --id to the corpus they were given for. Which
+// kind to create, under which identity rules and from which template, is a
+// question a multi-kind corpus has no default answer to, and guessing one would
+// write a document into the wrong directory; a corpus that declares no kinds
+// has no name to answer with at all.
 func checkKind(cfg config.Config, kind, id string) error {
 	switch {
 	case cfg.Multikind() && kind == "":
@@ -66,6 +78,9 @@ func checkKind(cfg config.Config, kind, id string) error {
 	case !cfg.Multikind() && kind != "":
 		return domainErr("--kind %q describes nothing on a corpus that declares no kinds", kind)
 	case kind == "":
+		if cfg.ID != "" && id == "" {
+			return usageErr("corpus reads identifiers as %s, which cannot be auto-numbered: pass --%s", cfg.ID, flagID)
+		}
 		return nil
 	}
 	spec, declared := cfg.Kind(kind)
@@ -104,6 +119,18 @@ func runNew(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return usageErr("%v", err)
 	}
+	edgesRaw, err := flags.GetStringArray(flagEdge)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	edgeAttrsRaw, err := flags.GetStringArray(flagEdgeAttr)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	retractsRaw, err := flags.GetStringArray(flagRetract)
+	if err != nil {
+		return usageErr("%v", err)
+	}
 	dryRun, err := flags.GetBool(flagDryRun)
 	if err != nil {
 		return usageErr("%v", err)
@@ -116,6 +143,32 @@ func runNew(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return usageErr("%v", err)
 	}
+
+	edges := make([]newdoc.EdgeRef, 0, len(edgesRaw))
+	for _, raw := range edgesRaw {
+		parsed, err := newdoc.ParseEdgeFlag(raw)
+		if err != nil {
+			return creationErr(err)
+		}
+		edges = append(edges, parsed)
+	}
+	edgeAttrs := make([]newdoc.EdgeAttr, 0, len(edgeAttrsRaw))
+	for _, raw := range edgeAttrsRaw {
+		parsed, err := newdoc.ParseEdgeAttrFlag(raw)
+		if err != nil {
+			return creationErr(err)
+		}
+		edgeAttrs = append(edgeAttrs, parsed)
+	}
+	retracts := make([]newdoc.Retraction, 0, len(retractsRaw))
+	for _, raw := range retractsRaw {
+		parsed, err := newdoc.ParseRetractFlag(raw)
+		if err != nil {
+			return creationErr(err)
+		}
+		retracts = append(retracts, parsed)
+	}
+
 	g, cfg, err := loadGraph(cmd)
 	if err != nil {
 		return err
@@ -127,7 +180,16 @@ func runNew(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return ioErr(fmt.Errorf("working directory: %w", err))
 	}
-	req := newdoc.Request{ID: id, Kind: kind, Title: args[0], Supersedes: supersedes, DependsOn: dependsOn}
+	req := newdoc.Request{
+		ID:         id,
+		Kind:       kind,
+		Title:      args[0],
+		Supersedes: supersedes,
+		DependsOn:  dependsOn,
+		Edges:      edges,
+		EdgeAttrs:  edgeAttrs,
+		Retracts:   retracts,
+	}
 	plan, err := newdoc.NewPlan(g, cfg, req)
 	if err != nil {
 		return creationErr(err)
@@ -135,7 +197,7 @@ func runNew(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 
 	if dryRun {
-		if err := render.CreationPlan(out, planReport(plan, root), cfg.StatusField, format == formatJSON); err != nil {
+		if err := render.CreationPlan(out, planReport(plan, root), cfg.EffectiveStatus(), format == formatJSON); err != nil {
 			return ioErr(err)
 		}
 		return nil
@@ -150,13 +212,17 @@ func runNew(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// creationErr keeps what the corpus says a domain failure and everything else
-// an I/O one, whether it surfaced while planning or while writing.
+// creationErr maps creation errors onto CLI exit codes: invalid caller input
+// (exit 2), domain errors (exit 1), and I/O or configuration errors (exit 3).
 func creationErr(err error) error {
-	if errors.Is(err, model.ErrUnknownID) || errors.Is(err, model.ErrIDConflict) {
+	switch {
+	case errors.Is(err, newdoc.ErrInvalidInput):
+		return usageErr("%v", err)
+	case errors.Is(err, model.ErrUnknownID), errors.Is(err, model.ErrIDConflict):
 		return domainErr("%v", err)
+	default:
+		return ioErr(fmt.Errorf("create document: %w", err))
 	}
-	return ioErr(fmt.Errorf("create document: %w", err))
 }
 
 // planReport names every file a plan touches the way a caller standing in root

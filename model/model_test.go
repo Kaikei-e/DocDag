@@ -424,3 +424,35 @@ func TestEdgeAttributes(t *testing.T) {
 		}
 	})
 }
+
+func TestSnapshotFieldsOmittedFromJSON(t *testing.T) {
+	nodePayload, err := json.Marshal(Node{
+		ID:       "0001",
+		Path:     "0001.md",
+		Title:    "First",
+		Status:   "accepted",
+		Body:     "## Context\n\nSecret body.\n",
+		BodyLine: 5,
+	})
+	if err != nil {
+		t.Fatalf("marshal node: %v", err)
+	}
+	for _, forbidden := range []string{"Body", "body", "BodyLine", "Secret body"} {
+		if strings.Contains(string(nodePayload), forbidden) {
+			t.Errorf("node JSON = %s, must omit %q", nodePayload, forbidden)
+		}
+	}
+
+	g := NewGraph()
+	g.SourceRoot = "/tmp/snapshot"
+	g.SourceDirs = map[string]string{"": "/tmp/snapshot/docs/adr"}
+	graphPayload, err := json.Marshal(g)
+	if err != nil {
+		t.Fatalf("marshal graph: %v", err)
+	}
+	for _, forbidden := range []string{"SourceRoot", "SourceDirs", "/tmp/snapshot"} {
+		if strings.Contains(string(graphPayload), forbidden) {
+			t.Errorf("graph JSON = %s, must omit %q", graphPayload, forbidden)
+		}
+	}
+}

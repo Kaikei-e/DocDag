@@ -15,8 +15,15 @@ import (
 // has no closed domain until it is fixed, and an open domain is what keeps lint
 // from reporting a value it simply cannot judge.
 func (a analyzer) domain(key, kind string) ([]string, bool) {
+	if kind != "" {
+		return a.domainForKinds(key, []string{kind})
+	}
+	return a.domainForKinds(key, nil)
+}
+
+func (a analyzer) domainForKinds(key string, kinds []string) ([]string, bool) {
 	if key == a.cfg.EffectiveStatus() {
-		return a.statusDomain(kind)
+		return a.statusDomainForKinds(kinds)
 	}
 	if key == config.KeyKind && a.cfg.Multikind() {
 		return a.cfg.KindNames(), true
@@ -27,7 +34,7 @@ func (a analyzer) domain(key, kind string) ([]string, bool) {
 	if _, declared := a.cfg.Projection(key); declared || key == config.AttrInForce {
 		return []string{config.ProjectionTrue, config.ProjectionFalse}, true
 	}
-	return a.fieldDomain(key, kind)
+	return a.fieldDomainForKinds(key, kinds)
 }
 
 // statusDomain is the vocabulary a status may come from: one kind's where the
@@ -37,14 +44,24 @@ func (a analyzer) domain(key, kind string) ([]string, bool) {
 // writable value impossible.
 func (a analyzer) statusDomain(kind string) ([]string, bool) {
 	if kind != "" {
-		values := a.cfg.KindStatusValues(kind)
-		return values, len(values) > 0
+		return a.statusDomainForKinds([]string{kind})
 	}
+	return a.statusDomainForKinds(nil)
+}
+
+func (a analyzer) statusDomainForKinds(kinds []string) ([]string, bool) {
 	if !a.cfg.Multikind() {
 		return a.cfg.StatusValues, len(a.cfg.StatusValues) > 0
 	}
+	if len(kinds) == 0 {
+		kinds = a.cfg.KindNames()
+	}
+	if len(kinds) == 1 {
+		values := a.cfg.KindStatusValues(kinds[0])
+		return values, len(values) > 0
+	}
 	all := []string{}
-	for _, name := range a.cfg.KindNames() {
+	for _, name := range kinds {
 		values := a.cfg.KindStatusValues(name)
 		if len(values) == 0 {
 			return nil, false
@@ -59,22 +76,86 @@ func (a analyzer) statusDomain(kind string) ([]string, bool) {
 // closed only where every kind declares one.
 func (a analyzer) fieldDomain(key, kind string) ([]string, bool) {
 	if kind != "" {
-		spec, declared := a.cfg.Field(kind, key)
-		return spec.OneOf, declared && len(spec.OneOf) > 0
+		return a.fieldDomainForKinds(key, []string{kind})
 	}
+	return a.fieldDomainForKinds(key, nil)
+}
+
+func (a analyzer) fieldDomainForKinds(key string, kinds []string) ([]string, bool) {
 	if !a.cfg.Multikind() {
 		spec, declared := a.cfg.Fields[key]
-		return spec.OneOf, declared && len(spec.OneOf) > 0
+		return spec.OneOf, declared && !spec.Deprecated && len(spec.OneOf) > 0
+	}
+	if len(kinds) == 0 {
+		kinds = a.cfg.KindNames()
+	}
+	if len(kinds) == 1 {
+		spec, declared := a.cfg.Field(kinds[0], key)
+		return spec.OneOf, declared && !spec.Deprecated && len(spec.OneOf) > 0
 	}
 	all := []string{}
-	for _, name := range a.cfg.KindNames() {
+	for _, name := range kinds {
 		spec, declared := a.cfg.Field(name, key)
-		if !declared || len(spec.OneOf) == 0 {
+		if !declared || spec.Deprecated || len(spec.OneOf) == 0 {
 			return nil, false
 		}
 		all = append(all, spec.OneOf...)
 	}
 	return compacted(all), len(all) > 0
+}
+
+// keyShape reports whether key is guaranteed to hold a scalar value (at most
+// one element) and whether a present value is guaranteed to be non-empty.
+// List fields without min_items >= 1 and undeclared keys may hold [] at
+// runtime, which satisfies every subset_of clause.
+func (a analyzer) keyShape(key string, kinds []string) (scalar, neverEmpty bool) {
+	if key == a.cfg.EffectiveStatus() || (key == config.KeyKind && a.cfg.Multikind()) || key == config.AttrInForce {
+		return true, true
+	}
+	if _, declared := a.cfg.Projection(key); declared {
+		return true, true
+	}
+	if !a.cfg.Multikind() {
+		spec, declared := a.cfg.Fields[key]
+		if !declared || spec.Deprecated {
+			return false, false
+		}
+		if spec.FieldType() == config.FieldTypeScalar {
+			return true, true
+		}
+		return false, spec.MinItems >= 1
+	}
+	if len(kinds) == 0 {
+		kinds = a.cfg.KindNames()
+	}
+	allScalar, allNeverEmpty := true, true
+	for _, name := range kinds {
+		spec, declared := a.cfg.Field(name, key)
+		if !declared || spec.Deprecated {
+			return false, false
+		}
+		if spec.FieldType() != config.FieldTypeScalar {
+			allScalar = false
+			if spec.MinItems < 1 {
+				allNeverEmpty = false
+			}
+		}
+	}
+	return allScalar, allNeverEmpty
+}
+
+func (a analyzer) matchingKinds(candidates []string) []string {
+	return a.matchingKindsIn(candidates, a.cfg.KindNames())
+}
+
+func (a analyzer) matchingKindsIn(candidates, allowed []string) []string {
+	matched := make([]string, 0, len(allowed))
+	for _, name := range allowed {
+		if containsFold(candidates, name) {
+			matched = append(matched, name)
+		}
+	}
+	return matched
 }
 
 // describeDomain names a vocabulary the way a finding ends: the words a value
@@ -111,8 +192,10 @@ func (a analyzer) kinds(c conjunct, scope []string) (kinds []string, written str
 			continue
 		}
 		switch {
-		case l.kind == litEq && l.key == config.KeyKind:
-			constraints = append(constraints, kindConstraint{written: l.String(), kinds: []string{l.value}})
+		case l.key == config.KeyKind && (l.kind == litEq || l.kind == litContains):
+			constraints = append(constraints, kindConstraint{written: l.String(), kinds: a.matchingKinds([]string{l.value})})
+		case l.key == config.KeyKind && l.kind == litSubset:
+			constraints = append(constraints, kindConstraint{written: l.String(), kinds: a.matchingKinds(l.subsetItems())})
 		case l.kind == litDegree || l.kind == litVia:
 			spec, declared := a.cfg.Edge(model.EdgeType(l.key))
 			// The document under analysis is at the near end of the clause: the
@@ -131,6 +214,9 @@ func (a analyzer) kinds(c conjunct, scope []string) (kinds []string, written str
 		return a.cfg.KindNames(), "", false
 	}
 	kinds, written = constraints[0].kinds, constraints[0].written
+	if len(kinds) == 0 {
+		return nil, written, true
+	}
 	for _, constraint := range constraints[1:] {
 		next := make([]string, 0, len(kinds))
 		for _, name := range kinds {
@@ -182,19 +268,43 @@ func (a analyzer) unsatisfiable(c conjunct, scope []string) (string, bool) {
 // own negation, and a one-hop clause no neighbour could satisfy.
 func contradictoryLiterals(c conjunct) (string, bool) {
 	for _, l := range c.literals {
-		if l.unsat {
+		// Negating an unsatisfiable via clause yields a tautology, never UNSAT.
+		if l.unsat && !l.negate {
 			return l.reason, true
 		}
-		if slices.Contains(c.literals, negated(l)) {
-			// The pair is reported once, from the side that reads as the claim
-			// rather than as its denial.
-			if l.negate || l.kind == litNot || l.kind == litNotContains {
-				continue
-			}
-			return fmt.Sprintf("%s and %s cannot both hold", l, negated(l)), true
+		// Report each pair once, from the side that reads as the claim rather
+		// than as its denial.
+		if l.negate || l.kind == litNot || l.kind == litNotContains {
+			continue
+		}
+		if matched, ok := findMatchingLiteral(c.literals, negated(l)); ok {
+			return fmt.Sprintf("%s and %s cannot both hold", l, matched), true
 		}
 	}
 	return "", false
+}
+
+func findMatchingLiteral(literals []literal, want literal) (literal, bool) {
+	for _, candidate := range literals {
+		if literalsMatch(candidate, want) {
+			return candidate, true
+		}
+	}
+	return literal{}, false
+}
+
+func literalsMatch(a, b literal) bool {
+	if a.kind != b.kind || a.key != b.key || a.inbound != b.inbound ||
+		a.negate != b.negate || a.min != b.min || a.max != b.max {
+		return false
+	}
+	switch a.kind {
+	case litEq, litNot, litContains, litNotContains:
+		return strings.EqualFold(a.value, b.value)
+	case litSubset:
+		return subsetEqualFold(a.subsetItems(), b.subsetItems())
+	}
+	return a.value == b.value
 }
 
 // contradictoryDegrees reports two degree clauses about one edge that no
@@ -259,37 +369,149 @@ func (a analyzer) aboveDeclaredDegree(l literal) (string, bool) {
 	return "", false
 }
 
-// contradictoryAttrs reports two attribute clauses about one key that no value
-// satisfies. Only a conjunction holding an eq is judged: eq is the one clause
-// that forces the key to be present and to hold one definite value, and every
-// other clause is satisfied by a document that does not write the key at all.
+// contradictoryAttrs reports attribute clauses on one key that no valid
+// document can satisfy together, checking every pair regardless of sort order
+// and gating empty-list-sensitive rules on keys guaranteed to be non-empty.
 func (a analyzer) contradictoryAttrs(c conjunct, scope []string) (string, bool) {
-	kind := a.fixedKind(c, scope)
+	kinds, _, narrowed := a.kinds(c, scope)
+	if !narrowed {
+		kinds = nil
+	}
 	for i, l := range c.literals {
-		if l.kind != litEq || l.negate {
+		if !isAttr(l.kind) || l.negate {
 			continue
 		}
-		for _, other := range c.literals[i+1:] {
-			if other.key != l.key || other.negate {
+		values, closed := a.domainForKinds(l.key, kinds)
+		scalar, neverEmpty := a.keyShape(l.key, kinds)
+		for j, other := range c.literals {
+			if i == j || other.key != l.key || !isAttr(other.kind) {
 				continue
 			}
-			switch {
-			case other.kind == litEq && !strings.EqualFold(other.value, l.value):
-				return fmt.Sprintf("attr %s cannot be both %q and %q", l.key, l.value, other.value), true
-			case other.kind == litContains && !strings.EqualFold(other.value, l.value):
-				return fmt.Sprintf("attr %s cannot be %q and contain %q", l.key, l.value, other.value), true
-			case (other.kind == litNot || other.kind == litNotContains) && strings.EqualFold(other.value, l.value):
-				return fmt.Sprintf("attr %s cannot be %q and %s %q", l.key, l.value, other.kind, other.value), true
-			case other.kind == litSubset && !containsFold(strings.Split(other.value, ", "), l.value):
-				return fmt.Sprintf("attr %s cannot be %q and a subset of %s", l.key, l.value, other.value), true
+			if other.negate {
+				if other.kind != litSubset {
+					continue
+				}
+				switch l.kind {
+				case litEq:
+					if containsFold(other.subsetItems(), l.value) {
+						return fmt.Sprintf("attr %s cannot be %q and not a subset of %s", l.key, l.value, other.value), true
+					}
+				case litContains:
+					if scalar && containsFold(other.subsetItems(), l.value) {
+						return fmt.Sprintf("attr %s cannot contain %q and not be a subset of %s", l.key, l.value, other.value), true
+					}
+				case litSubset:
+					if subsetFold(l.subsetItems(), other.subsetItems()) {
+						return fmt.Sprintf("attr %s cannot be a subset of %s and not a subset of %s", l.key, l.value, other.value), true
+					}
+				}
+				continue
+			}
+			switch l.kind {
+			case litEq:
+				switch other.kind {
+				case litEq:
+					if j > i && !strings.EqualFold(other.value, l.value) {
+						return fmt.Sprintf("attr %s cannot be both %q and %q", l.key, l.value, other.value), true
+					}
+				case litContains:
+					if !strings.EqualFold(other.value, l.value) {
+						return fmt.Sprintf("attr %s cannot be %q and contain %q", l.key, l.value, other.value), true
+					}
+				case litNot, litNotContains:
+					if strings.EqualFold(other.value, l.value) {
+						return fmt.Sprintf("attr %s cannot be %q and %s %q", l.key, l.value, other.kind, other.value), true
+					}
+				case litSubset:
+					if !containsFold(other.subsetItems(), l.value) {
+						return fmt.Sprintf("attr %s cannot be %q and a subset of %s", l.key, l.value, other.value), true
+					}
+				}
+			case litContains:
+				switch other.kind {
+				case litSubset:
+					if !containsFold(other.subsetItems(), l.value) {
+						return fmt.Sprintf("attr %s cannot contain %q and be a subset of %s", l.key, l.value, other.value), true
+					}
+				case litContains:
+					if scalar && j > i && !strings.EqualFold(other.value, l.value) {
+						return fmt.Sprintf("attr %s cannot contain both %q and %q", l.key, l.value, other.value), true
+					}
+				case litNot:
+					if scalar && strings.EqualFold(other.value, l.value) {
+						return fmt.Sprintf("attr %s cannot contain %q and be not %q", l.key, l.value, other.value), true
+					}
+				}
+			case litSubset:
+				if neverEmpty && other.kind == litSubset && j > i {
+					left, right := l.subsetItems(), other.subsetItems()
+					if disjointFold(left, right) {
+						return fmt.Sprintf("attr %s cannot be a subset of both %s and %s", l.key, l.value, other.value), true
+					}
+					if closed && disjointFold(intersectFold(left, right), values) {
+						return fmt.Sprintf("attr %s: subset_of %s and subset_of %s share no value in %s",
+							l.key, l.value, other.value, describeDomain(values)), true
+					}
+				}
 			}
 		}
-		values, closed := a.domain(l.key, kind)
-		if closed && !containsFold(values, l.value) {
-			return fmt.Sprintf("attr %s: %q is outside %s", l.key, l.value, describeDomain(values)), true
+	}
+	for _, l := range c.literals {
+		if !isAttr(l.kind) || l.negate {
+			continue
+		}
+		values, closed := a.domainForKinds(l.key, kinds)
+		_, neverEmpty := a.keyShape(l.key, kinds)
+		switch l.kind {
+		case litEq, litContains:
+			if closed && !containsFold(values, l.value) {
+				return fmt.Sprintf("attr %s: %q is outside %s", l.key, l.value, describeDomain(values)), true
+			}
+		case litSubset:
+			if !neverEmpty {
+				continue
+			}
+			items := l.subsetItems()
+			if len(items) == 0 {
+				return fmt.Sprintf("attr %s cannot be a subset of []", l.key), true
+			}
+			if closed && disjointFold(items, values) {
+				return fmt.Sprintf("attr %s: subset_of %s is disjoint from %s", l.key, l.value, describeDomain(values)), true
+			}
 		}
 	}
 	return "", false
+}
+
+func disjoint(a, b []string) bool {
+	return !slices.ContainsFunc(a, func(x string) bool { return slices.Contains(b, x) })
+}
+
+func disjointFold(a, b []string) bool {
+	return !slices.ContainsFunc(a, func(x string) bool { return containsFold(b, x) })
+}
+
+func intersectFold(a, b []string) []string {
+	out := make([]string, 0, min(len(a), len(b)))
+	for _, x := range a {
+		if containsFold(b, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func subsetFold(sub, super []string) bool {
+	for _, v := range sub {
+		if !containsFold(super, v) {
+			return false
+		}
+	}
+	return true
+}
+
+func subsetEqualFold(a, b []string) bool {
+	return subsetFold(a, b) && subsetFold(b, a)
 }
 
 // covers reports whether a disjunction leaves no value of an attribute's

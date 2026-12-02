@@ -31,14 +31,30 @@ func ContextText(w io.Writer, b *brief.Brief) error {
 	contextGroupText(out, groupDescendants, b.Descendants)
 	contextLinesText(out, groupSuppressed, b.Suppressed)
 	contextLinesText(out, groupRetracted, retractionLines(b.Retracted))
-	if b.Budget.Degraded > 0 {
-		out.printf("budget: %d tokens, %d used, %s without an excerpt\n",
-			b.Budget.Limit, b.Budget.Used, entryCount(b.Budget.Degraded))
+	if b.Budget.Degraded > 0 || b.Ref.Truncated {
+		details, hint := budgetSummary(b)
+		out.printf("budget: %d tokens, %d used, %s; %s\n",
+			b.Budget.Limit, b.Budget.Used, details, hint)
 	}
 	if out.err != nil {
 		return fmt.Errorf("write context: %w", out.err)
 	}
 	return nil
+}
+
+func budgetSummary(b *brief.Brief) (details, hint string) {
+	var parts []string
+	if b.Ref.Truncated {
+		parts = append(parts, "ref excerpt truncated")
+	}
+	if b.Budget.Degraded > 0 {
+		parts = append(parts, fmt.Sprintf("%s without an excerpt", entryCount(b.Budget.Degraded)))
+	}
+	hint = "pass --budget 0 for full output"
+	if b.Ref.Truncated && b.Budget.Degraded == 0 {
+		hint = "pass --budget 0 for full section"
+	}
+	return strings.Join(parts, ", "), hint
 }
 
 func entryCount(n int) string {
@@ -95,7 +111,9 @@ func retractionLines(retractions []brief.Retraction) []string {
 func indent(text, prefix string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		lines[i] = prefix + line
+		if line != "" {
+			lines[i] = prefix + line
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -119,9 +137,10 @@ func ContextMarkdown(w io.Writer, b *brief.Brief) error {
 	contextGroupMarkdown(out, "Descendants", b.Descendants)
 	contextLinesMarkdown(out, "Suppressed", b.Suppressed)
 	contextLinesMarkdown(out, "Retracted", retractionLines(b.Retracted))
-	if b.Budget.Degraded > 0 {
-		out.printf("Budget: %d tokens, %d used, %s without an excerpt.\n",
-			b.Budget.Limit, b.Budget.Used, entryCount(b.Budget.Degraded))
+	if b.Budget.Degraded > 0 || b.Ref.Truncated {
+		details, hint := budgetSummary(b)
+		out.printf("Budget: %d tokens, %d used, %s; %s.\n",
+			b.Budget.Limit, b.Budget.Used, details, hint)
 	}
 	if out.err != nil {
 		return fmt.Errorf("write context: %w", out.err)

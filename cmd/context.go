@@ -26,18 +26,22 @@ func newContextCmd() *cobra.Command {
 			"an excerpt from each document.\n\n" +
 			"By default, excerpts quote Decision (preferring Decision Outcome), falling\n" +
 			"back to common decision/summary headings, the first non-metadata section, or\n" +
-			"the lead paragraph. Pass --section to quote one specific heading strictly.",
+			"the lead paragraph. Pass --section to quote one specific heading strictly;\n" +
+			"<ref> receives the full section (including tables, lists, subheadings, and\n" +
+			"code blocks, within --budget; pass --budget 0 for unbounded), while\n" +
+			"neighbours keep their first paragraph.",
 		Example: "  docdag context 0002\n" +
 			"  docdag context docs/adr/0002-store-thumbnails-on-disk.md --budget 600 --format md\n" +
 			"  docdag context 0001 --depth 2 --all\n" +
-			"  docdag context 0001 --section Consequences",
+			"  docdag context 0001 --section Consequences\n" +
+			"  docdag context 0001 --section Consequences --budget 0",
 		Args: cobra.ExactArgs(1),
 		RunE: runContext,
 	}
 	cmd.Flags().Int(flagDepth, brief.DefaultDepth, "how many typed edges to walk in each direction")
 	cmd.Flags().StringArray(flagEdge, nil, "restrict the walk to an edge type (repeatable)")
 	cmd.Flags().Int(flagBudget, brief.DefaultBudget, "token budget for the excerpts; 0 is unbounded")
-	cmd.Flags().String(flagSection, "", "heading whose first paragraph is quoted (default: Decision, with fallback)")
+	cmd.Flags().String(flagSection, "", "heading to quote strictly (full section for <ref>, first paragraph for neighbours; default: Decision with fallback)")
 	cmd.Flags().Bool(flagAll, false, "include documents that are not binding")
 	addAsOfFlag(cmd, "today")
 	addAtFlag(cmd)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Kaikei-e/DocDag/config"
+	"github.com/Kaikei-e/DocDag/internal/brief"
 	"github.com/Kaikei-e/DocDag/internal/render"
 )
 
@@ -432,5 +434,437 @@ func TestContextCarriesTheDay(t *testing.T) {
 	}
 	if brief.At != "" {
 		t.Errorf("at = %q, want none: the brief was read from the working tree", brief.At)
+	}
+}
+
+func TestAtReadsRevisionBodiesAndHeadings(t *testing.T) {
+	const sectionsCfg = "preset: adr\ndir: docs/adr\nsections:\n  required: [\"Context\", \"Decision\"]\n  ordered: true\n"
+	const revGoodDoc = "---\ntitle: Revision one storage\nstatus: accepted\ndate: 2026-01-01\n---\n\n" +
+		"# Revision one storage\n\n## Context\n\nRevision one context.\n\n## Decision\n\nUse local SQLite in rev one.\n"
+	const wtBrokenDoc = "---\ntitle: Working tree storage\nstatus: accepted\ndate: 2026-01-01\n---\n\n" +
+		"# Working tree storage\n\n## Context\n\nWorking tree stripped the decision heading.\n"
+
+	t.Run("validate --at reads revision headings after working tree edits or deletes the file", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":              sectionsCfg,
+			"docs/adr/0001-storage.md": revGoodDoc,
+		})
+		t.Chdir(dir)
+
+		docPath := filepath.Join(dir, "docs", "adr", "0001-storage.md")
+		if err := os.WriteFile(docPath, []byte(wtBrokenDoc), 0o600); err != nil {
+			t.Fatalf("edit working tree: %v", err)
+		}
+
+		wt := run(t, "validate")
+		assertExit(t, wt, 1)
+		if !strings.Contains(wt.stdout, "missing_section") {
+			t.Fatalf("working tree validate = %q, want missing_section", wt.stdout)
+		}
+
+		rev := run(t, "validate", "--at", "HEAD")
+		assertExit(t, rev, 0)
+		assertPrefixes(t, "findings", findingLines(rev.stdout), nil)
+
+		// Delete the file from the working tree; --at must still validate the revision snapshot.
+		if err := os.Remove(docPath); err != nil {
+			t.Fatalf("remove working tree doc: %v", err)
+		}
+		revAfterDelete := run(t, "validate", "--at", "HEAD")
+		assertExit(t, revAfterDelete, 0)
+		assertPrefixes(t, "findings", findingLines(revAfterDelete.stdout), nil)
+
+		// Verify the graph built by loadCorpusAt carries the revision's body directly.
+		cfg, err := config.ResolveBytes([]byte(sectionsCfg), config.Options{Root: dir})
+		if err != nil {
+			t.Fatalf("ResolveBytes: %v", err)
+		}
+		c, err := loadCorpusAt(cfg, "HEAD")
+		if err != nil {
+			t.Fatalf("loadCorpusAt: %v", err)
+		}
+		defer c.close()
+		n, ok := c.graph.Node("0001")
+		if !ok {
+			t.Fatal("node 0001 missing from revision graph")
+		}
+		if !strings.Contains(n.Body, "Use local SQLite in rev one.") || n.BodyLine <= 0 {
+			t.Errorf("node body = %q (line %d), want revision one body", n.Body, n.BodyLine)
+		}
+	})
+
+	t.Run("validate --at still reports missing sections fixed only in the working tree", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":              sectionsCfg,
+			"docs/adr/0001-storage.md": wtBrokenDoc,
+		})
+		t.Chdir(dir)
+
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0001-storage.md"), []byte(revGoodDoc), 0o600); err != nil {
+			t.Fatalf("fix working tree: %v", err)
+		}
+
+		assertExit(t, run(t, "validate"), 0)
+
+		rev := run(t, "validate", "--at", "HEAD")
+		assertExit(t, rev, 1)
+		assertPrefixes(t, "findings", findingLines(rev.stdout), []string{
+			"0001-storage.md:6: ERROR missing_section 0001:",
+		})
+	})
+
+	t.Run("context --at reads the revision metadata and resolution after working tree changes", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":              "preset: adr\ndir: docs/adr\n",
+			"docs/adr/0001-storage.md": revGoodDoc,
+		})
+		t.Chdir(dir)
+
+		superseded := "---\ntitle: Working tree superseded title\nstatus: superseded\ndate: 2026-01-01\n---\n\n" +
+			"# Working tree superseded title\n\n## Decision\n\nUse local SQLite in rev one.\n"
+		successor := "---\ntitle: Use Postgres\nstatus: accepted\nsupersedes:\n  - \"0001\"\ndate: 2026-02-01\n---\n\n" +
+			"# Use Postgres\n\n## Decision\n\nUse Postgres.\n"
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0001-storage.md"), []byte(superseded), 0o600); err != nil {
+			t.Fatalf("rewrite 0001: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0002-postgres.md"), []byte(successor), 0o600); err != nil {
+			t.Fatalf("write 0002: %v", err)
+		}
+
+		got := run(t, "context", "0001", "--at", "HEAD", "--format", "json")
+		assertExit(t, got, 0)
+		b := decodeJSON[brief.Brief](t, got.stdout)
+		if b.At != "HEAD" {
+			t.Errorf("at = %q, want HEAD", b.At)
+		}
+		if b.Ref.Title != "Revision one storage" || b.Ref.Status != "accepted" {
+			t.Errorf("ref = %+v, want revision one title and accepted status", b.Ref)
+		}
+		if len(b.ResolvesTo) != 0 {
+			t.Errorf("resolves_to = %+v, want empty at HEAD", b.ResolvesTo)
+		}
+	})
+}
+
+func TestAtConfigResolution(t *testing.T) {
+	const bareDoc = "---\ntitle: First decision\nstatus: accepted\ndate: 2026-01-01\n---\n\n# First decision\n"
+	const fullDoc = "---\ntitle: First decision\nstatus: accepted\ndate: 2026-01-01\n---\n\n# First decision\n\n## Context\n\nWhy.\n\n## Decision\n\nWhat.\n"
+	const strictSectionsCfg = "preset: adr\ndir: docs/adr\nsections:\n  required: [\"Context\", \"Decision\"]\n"
+
+	t.Run("uses revision config instead of stricter or renamed working-tree config", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":           "preset: adr\ndir: docs/v1\n",
+			"docs/v1/0001-first.md": bareDoc,
+		})
+		// Commit 2 moves docs/v1 -> docs/adr and adds required sections.
+		if err := os.RemoveAll(filepath.Join(dir, "docs", "v1")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "docs", "adr"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte(strictSectionsCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0001-first.md"), []byte(fullDoc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "add", "-A")
+		gitCommit(t, dir, "2026-06-05", "move dir and require sections")
+		// Even a broken working-tree docdag.yaml must not block reading HEAD~1.
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte("unknown_top_key: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+
+		got := run(t, "validate", "--at", "HEAD~1")
+		assertExit(t, got, 0)
+		if got.stderr != "" {
+			t.Errorf("stderr = %q, want empty when revision has docdag.yaml", got.stderr)
+		}
+		assertPrefixes(t, "findings", findingLines(got.stdout), nil)
+	})
+
+	t.Run("resolves docdag.yaml relative to repository root when invoked in a subdirectory", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"services/api/docdag.yaml":          "preset: adr\ndir: docs/adr\n",
+			"services/api/docs/adr/0001-api.md": bareDoc,
+		})
+		if err := os.WriteFile(filepath.Join(dir, "services", "api", "docdag.yaml"), []byte(strictSectionsCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "services", "api", "docs", "adr", "0001-api.md"), []byte(fullDoc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "add", "-A")
+		gitCommit(t, dir, "2026-06-05", "add required sections in service")
+		t.Chdir(filepath.Join(dir, "services", "api"))
+
+		got := run(t, "validate", "--at", "HEAD~1")
+		assertExit(t, got, 0)
+		if got.stderr != "" {
+			t.Errorf("stderr = %q, want empty when subdirectory docdag.yaml exists at revision", got.stderr)
+		}
+	})
+
+	t.Run("falls back to working-tree config with one stderr note when docdag.yaml is absent at revision", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docs/adr/0001-first.md": bareDoc,
+		})
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte(strictSectionsCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0001-first.md"), []byte(fullDoc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "add", "-A")
+		gitCommit(t, dir, "2026-06-05", "adopt docdag.yaml")
+		t.Chdir(dir)
+
+		got := run(t, "validate", "--at", "HEAD~1")
+		assertExit(t, got, 1)
+		if !strings.Contains(got.stdout, "missing_section") {
+			t.Errorf("stdout = %q, want missing_section from working-tree fallback config", got.stdout)
+		}
+		errLines := lines(got.stderr)
+		if len(errLines) != 1 || !strings.Contains(errLines[0], "docdag.yaml") || !strings.Contains(errLines[0], "HEAD~1") {
+			t.Errorf("stderr = %q, want one-line fallback note naming docdag.yaml and HEAD~1", got.stderr)
+		}
+
+		// When the fallback check passes, exit code stays 0 while still emitting the one-line note.
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte("preset: adr\ndir: docs/adr\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ok := run(t, "validate", "--at", "HEAD~1")
+		assertExit(t, ok, 0)
+		okErrLines := lines(ok.stderr)
+		if len(okErrLines) != 1 || !strings.Contains(okErrLines[0], "docdag.yaml") {
+			t.Errorf("stderr = %q, want one-line fallback note on exit 0", ok.stderr)
+		}
+	})
+
+	t.Run("explicit --config overrides revision config without fallback note", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":            "preset: adr\ndir: docs/adr\n",
+			"docs/adr/0001-first.md": bareDoc,
+		})
+		strictPath := filepath.Join(dir, "strict.yaml")
+		if err := os.WriteFile(strictPath, []byte(strictSectionsCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+
+		got := run(t, "validate", "--at", "HEAD", "--config", strictPath)
+		assertExit(t, got, 1)
+		if !strings.Contains(got.stdout, "missing_section") {
+			t.Errorf("stdout = %q, want missing_section enforced by explicit --config", got.stdout)
+		}
+		if got.stderr != "" {
+			t.Errorf("stderr = %q, want empty when --config is explicit", got.stderr)
+		}
+	})
+
+	t.Run("invalid revision config fails closed with exit 3", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":            "referencs:\n  dangling: error\n",
+			"docs/adr/0001-first.md": bareDoc,
+		})
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte("preset: adr\ndir: docs/adr\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "add", "-A")
+		gitCommit(t, dir, "2026-06-05", "fix typo in docdag.yaml")
+		t.Chdir(dir)
+
+		got := run(t, "validate", "--at", "HEAD~1")
+		assertExit(t, got, 3)
+		if !strings.Contains(got.stderr, "HEAD~1:docdag.yaml") {
+			t.Errorf("stderr = %q, want diagnostic naming HEAD~1:docdag.yaml", got.stderr)
+		}
+
+		// Explicit --config still provides an escape hatch over a broken historical config.
+		escaped := run(t, "validate", "--at", "HEAD~1", "--config", "docdag.yaml")
+		assertExit(t, escaped, 0)
+	})
+}
+
+func TestAtUnmanagedScanReadsRevisionTree(t *testing.T) {
+	t.Run("unmanaged file only in the working tree is not reported under --at", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":            "preset: adr\ndir: docs/adr\n",
+			"docs/adr/0001-clean.md": testAcceptedDocument,
+		})
+		t.Chdir(dir)
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "working-only.md"), []byte("# Stray\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		wt := run(t, "validate")
+		assertExit(t, wt, 0)
+		assertPrefixes(t, "working tree findings", findingLines(wt.stdout), []string{
+			"working-only.md:1: WARN unmanaged_file:",
+		})
+
+		rev := run(t, "validate", "--at", "HEAD")
+		assertExit(t, rev, 0)
+		assertPrefixes(t, "revision findings", findingLines(rev.stdout), nil)
+	})
+
+	t.Run("unmanaged file present only in the revision is reported under --at with revision-relative path", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":            "preset: adr\ndir: docs/adr\n",
+			"docs/adr/0001-clean.md": testAcceptedDocument,
+			"docs/adr/rev-stray.md":  "# Stray in rev\n",
+		})
+		t.Chdir(dir)
+		if err := os.Remove(filepath.Join(dir, "docs", "adr", "rev-stray.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		wt := run(t, "validate")
+		assertExit(t, wt, 0)
+		assertPrefixes(t, "working tree findings", findingLines(wt.stdout), nil)
+
+		rev := run(t, "validate", "--at", "HEAD")
+		assertExit(t, rev, 0)
+		assertPrefixes(t, "revision findings", findingLines(rev.stdout), []string{
+			"rev-stray.md:1: WARN unmanaged_file:",
+		})
+		if !strings.Contains(rev.stdout, "docs/adr/rev-stray.md:1:") {
+			t.Errorf("stdout = %q, want revision-relative path docs/adr/rev-stray.md", rev.stdout)
+		}
+		if strings.Contains(rev.stdout, os.TempDir()) {
+			t.Errorf("stdout = %q, must not leak temp checkout directory", rev.stdout)
+		}
+	})
+}
+
+func TestAtDefaultAsOfUsesRevisionCommitterDate(t *testing.T) {
+	const sunsetCfg = "preset: adr\ndir: docs/adr\nfields:\n  owner:\n    deprecated: true\n    sunset: 2026-05-15\n"
+	const ownerDoc = "---\ntitle: Service owner\nstatus: accepted\nowner: platform\ndate: 2026-01-01\n---\n\n# Service owner\n"
+
+	dir := gitRepoAt(t, "2026-05-04", map[string]string{
+		"docdag.yaml":            sunsetCfg,
+		"docs/adr/0001-owner.md": ownerDoc,
+	})
+	if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0002-extra.md"), []byte(testAcceptedDocument), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "-A")
+	gitCommit(t, dir, "2026-06-05", "second commit after sunset")
+	t.Chdir(dir)
+
+	t.Run("HEAD defaults to HEAD committer date past sunset", func(t *testing.T) {
+		got := run(t, "validate", "--format", "json")
+		assertExit(t, got, 1)
+		report := decodeJSON[render.Report](t, got.stdout)
+		if report.AsOf != "2026-06-05" {
+			t.Errorf("as_of = %q, want HEAD date 2026-06-05", report.AsOf)
+		}
+	})
+
+	t.Run("--at defaults to revision committer date before sunset", func(t *testing.T) {
+		got := run(t, "validate", "--format", "json", "--at", "HEAD~1")
+		assertExit(t, got, 0)
+		report := decodeJSON[render.Report](t, got.stdout)
+		if report.AsOf != "2026-05-04" {
+			t.Errorf("as_of = %q, want HEAD~1 date 2026-05-04", report.AsOf)
+		}
+		if report.Summary.Warnings != 1 || report.Summary.Errors != 0 {
+			t.Errorf("summary = %+v, want 1 warn and 0 errors before sunset", report.Summary)
+		}
+
+		primeOut := run(t, "prime", "--format", "json", "--at", "HEAD~1")
+		assertExit(t, primeOut, 0)
+		if p := decodeJSON[render.PrimeReport](t, primeOut.stdout); p.AsOf != "2026-05-04" {
+			t.Errorf("prime as_of = %q, want HEAD~1 date 2026-05-04", p.AsOf)
+		}
+	})
+
+	t.Run("--as-of and DOCDAG_AS_OF still override revision committer date", func(t *testing.T) {
+		byFlag := run(t, "validate", "--format", "json", "--at", "HEAD~1", "--as-of", "2026-07-01")
+		assertExit(t, byFlag, 1)
+		if got := decodeJSON[render.Report](t, byFlag.stdout).AsOf; got != "2026-07-01" {
+			t.Errorf("flag as_of = %q, want 2026-07-01", got)
+		}
+
+		t.Setenv(envAsOf, "2026-07-02")
+		byEnv := run(t, "validate", "--format", "json", "--at", "HEAD~1")
+		assertExit(t, byEnv, 1)
+		if got := decodeJSON[render.Report](t, byEnv.stdout).AsOf; got != "2026-07-02" {
+			t.Errorf("env as_of = %q, want 2026-07-02", got)
+		}
+	})
+}
+
+func TestDiffUsesTargetConfigForBothSides(t *testing.T) {
+	t.Run("base without docdag.yaml uses target config silently", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2026-01-01\n---\n\n# First\n",
+		})
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte("preset: adr\ndir: docs/adr\nid_width: 6\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docs", "adr", "0002-second.md"),
+			[]byte("---\ntitle: Second\nstatus: accepted\ndate: 2026-02-01\n---\n\n# Second\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+
+		got := run(t, "diff", "HEAD")
+		assertExit(t, got, 0)
+		if got.stderr != "" {
+			t.Errorf("stderr = %q, want empty (diff must not resolve base rev config)", got.stderr)
+		}
+		assertLines(t, "diff", lines(got.stdout), []string{
+			"+ document 000002 [accepted]",
+			"binding: 1 -> 2 (+1)",
+		})
+	})
+
+	t.Run("base with invalid docdag.yaml still compares under target config", func(t *testing.T) {
+		dir := gitRepoAt(t, "2026-05-04", map[string]string{
+			"docdag.yaml":            "referencs:\n  dangling: error\n",
+			"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2026-01-01\n---\n\n# First\n",
+		})
+		if err := os.WriteFile(filepath.Join(dir, "docdag.yaml"), []byte("preset: adr\ndir: docs/adr\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+
+		got := run(t, "diff", "HEAD")
+		assertExit(t, got, 0)
+		if got.stderr != "" {
+			t.Errorf("stderr = %q, want empty", got.stderr)
+		}
+		assertLines(t, "diff", lines(got.stdout), []string{"binding: 1 -> 1 (0)"})
+	})
+}
+
+func TestAtEmptyCorpusCountsRevisionMarkdownFiles(t *testing.T) {
+	dir := gitRepoAt(t, "2026-05-04", map[string]string{
+		"docdag.yaml":        "preset: adr\ndir: docs/adr\n",
+		"docs/adr/README.md": "# Architecture Decision Records\n",
+	})
+	for _, name := range []string{"0001-first.md", "0002-second.md", "0003-third.md"} {
+		path := filepath.Join(dir, "docs", "adr", name)
+		if err := os.WriteFile(path, []byte(testAcceptedDocument), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	git(t, dir, "add", "-A")
+	gitCommit(t, dir, "2026-06-05", "add managed ADRs")
+	t.Chdir(dir)
+
+	got := run(t, "validate", "--at", "HEAD~1")
+	assertExit(t, got, 3)
+	if !strings.Contains(got.stderr, "matched 0 of 1 Markdown files") {
+		t.Errorf("stderr = %q, want matched 0 of 1 Markdown files from HEAD~1 rather than working tree", got.stderr)
+	}
+	if !strings.Contains(got.stderr, filepath.Join("docs", "adr")) {
+		t.Errorf("stderr = %q, want configured directory docs/adr named", got.stderr)
+	}
+	if strings.Contains(got.stderr, "docdag-at-") {
+		t.Errorf("stderr = %q, must not leak temporary checkout directory", got.stderr)
 	}
 }

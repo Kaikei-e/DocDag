@@ -4,6 +4,7 @@ package newdoc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -23,9 +24,14 @@ import (
 	"github.com/Kaikei-e/DocDag/model"
 )
 
+// ErrInvalidInput reports a malformed or unsupported creation request such as
+// an undeclared edge, unknown or missing edge attribute, invalid attribute
+// value, malformed retraction, or missing required --id.
+var ErrInvalidInput = errors.New("docdag: invalid creation input")
+
 // DefaultTemplate is the built-in minimal MADR document template.
 const DefaultTemplate = `---
-title: {{ .Title }}
+{{ .IdentityBlock }}title: {{ .Title }}
 status: {{ .Status }}
 date: {{ .Date }}
 {{ .EdgeBlock }}---
@@ -64,6 +70,28 @@ const DateLayout = "2006-01-02"
 // markdownExt is the extension a document file carries.
 const markdownExt = ".md"
 
+// EdgeRef requests one typed edge from the created document to Ref.
+type EdgeRef struct {
+	Type string
+	Ref  string
+}
+
+// EdgeAttr attaches Key=Value to every reference of EdgeType, or only to the
+// entry matching Ref when Ref is non-empty.
+type EdgeAttr struct {
+	EdgeType string
+	Ref      string
+	Key      string
+	Value    string
+}
+
+// Retraction requests one entry under the built-in retracts: frontmatter key.
+type Retraction struct {
+	From string
+	Edge string
+	To   string
+}
+
 // Request describes the document to create. A zero Date means today, and an
 // empty ID takes the next free identifier. Kind names the document kind to
 // create, and is empty on a single-kind corpus — which is every corpus that
@@ -74,7 +102,63 @@ type Request struct {
 	Title      string
 	Supersedes []string
 	DependsOn  []string
+	Edges      []EdgeRef
+	EdgeAttrs  []EdgeAttr
+	Retracts   []Retraction
 	Date       time.Time
+}
+
+// ParseEdgeFlag parses a --edge flag value formatted as <type>=<ref>.
+func ParseEdgeFlag(raw string) (EdgeRef, error) {
+	edgeType, ref, ok := strings.Cut(raw, "=")
+	edgeType = strings.TrimSpace(edgeType)
+	ref = strings.TrimSpace(ref)
+	if !ok || edgeType == "" || ref == "" {
+		return EdgeRef{}, fmt.Errorf("invalid --edge %q: want <type>=<ref>: %w", raw, ErrInvalidInput)
+	}
+	return EdgeRef{Type: edgeType, Ref: ref}, nil
+}
+
+// ParseEdgeAttrFlag parses a --edge-attr flag value formatted as
+// <type>.<key>=<value> or <type>@<ref>.<key>=<value>.
+func ParseEdgeAttrFlag(raw string) (EdgeAttr, error) {
+	// Split on the first '=' and the last '.' in the left-hand side so IDs
+	// containing '.', '/', or '@' (such as measure IDs) remain intact.
+	lhs, value, ok := strings.Cut(raw, "=")
+	if !ok {
+		return EdgeAttr{}, fmt.Errorf("invalid --edge-attr %q: want <type>.<key>=<value> or <type>@<ref>.<key>=<value>: %w", raw, ErrInvalidInput)
+	}
+	dot := strings.LastIndexByte(lhs, '.')
+	if dot <= 0 || dot == len(lhs)-1 {
+		return EdgeAttr{}, fmt.Errorf("invalid --edge-attr %q: want <type>.<key>=<value> or <type>@<ref>.<key>=<value>: %w", raw, ErrInvalidInput)
+	}
+	target := strings.TrimSpace(lhs[:dot])
+	key := strings.TrimSpace(lhs[dot+1:])
+	edgeType, ref, hasAt := strings.Cut(target, "@")
+	edgeType = strings.TrimSpace(edgeType)
+	ref = strings.TrimSpace(ref)
+	if edgeType == "" || key == "" || (hasAt && ref == "") {
+		return EdgeAttr{}, fmt.Errorf("invalid --edge-attr %q: want <type>.<key>=<value> or <type>@<ref>.<key>=<value>: %w", raw, ErrInvalidInput)
+	}
+	if strings.TrimSpace(value) == "" {
+		return EdgeAttr{}, fmt.Errorf("invalid --edge-attr %q: attribute value must not be empty: %w", raw, ErrInvalidInput)
+	}
+	return EdgeAttr{EdgeType: edgeType, Ref: ref, Key: key, Value: value}, nil
+}
+
+// ParseRetractFlag parses a --retract flag value formatted as <from>,<edge>,<to>.
+func ParseRetractFlag(raw string) (Retraction, error) {
+	parts := strings.Split(raw, ",")
+	if len(parts) != 3 {
+		return Retraction{}, fmt.Errorf("invalid --retract %q: want <from>,<edge>,<to>: %w", raw, ErrInvalidInput)
+	}
+	from := strings.TrimSpace(parts[0])
+	edge := strings.TrimSpace(parts[1])
+	to := strings.TrimSpace(parts[2])
+	if from == "" || edge == "" || to == "" {
+		return Retraction{}, fmt.Errorf("invalid --retract %q: want <from>,<edge>,<to>: %w", raw, ErrInvalidInput)
+	}
+	return Retraction{From: from, Edge: edge, To: to}, nil
 }
 
 // TemplateData is the value applied to the document template. Every field
@@ -146,8 +230,13 @@ func Kebab(title string) string {
 // separator behind.
 var separatedSlug = regexp.MustCompile(`[-_]?\{slug\}[-_]?`)
 
-// Filename builds a document name from the configured name template.
+// Filename builds a document name from the configured name template, or
+// `<id>.md` (using the last segment when id carries a slash) when the
+// single-kind corpus declares an explicit id pattern.
 func Filename(cfg config.Config, id model.ID, title string) string {
+	if cfg.ID != "" {
+		return path.Base(id.String()) + markdownExt
+	}
 	name := cfg.FilenameTemplate()
 	slug := Kebab(title)
 	if slug == "" {
@@ -175,38 +264,78 @@ func KindFilename(cfg config.Config, kind string, id model.ID, title string) str
 	return path.Base(id.String()) + markdownExt
 }
 
-// LoadTemplate reads the configured template file, falling back to
-// DefaultTemplate when none is configured.
+// LoadTemplate reads the configured template file, falling back to a generated
+// required-sections skeleton when sections.required is configured, or
+// DefaultTemplate otherwise.
 func LoadTemplate(cfg config.Config) (string, error) {
-	if cfg.Template == "" {
-		return DefaultTemplate, nil
+	if cfg.Template != "" {
+		src, err := os.ReadFile(cfg.Template)
+		if err != nil {
+			return "", fmt.Errorf("read template %s: %w", cfg.Template, err)
+		}
+		return string(src), nil
 	}
-	src, err := os.ReadFile(cfg.Template)
-	if err != nil {
-		return "", fmt.Errorf("read template %s: %w", cfg.Template, err)
+	if spec, ok := cfg.KindSections(""); ok && len(spec.Required) > 0 {
+		return singleKindTemplateHeader(cfg) + "\n# {{ .Title }}\n" + sectionsSkeleton(spec), nil
 	}
-	return string(src), nil
+	return DefaultTemplate, nil
 }
 
 // LoadKindTemplate reads the configured template file, falling back to the
 // built-in template a document of this kind is written from — and, where the
 // request names no kind, to the single-kind one every corpus had before kinds
-// existed. A configured `template:` wins for both: a corpus that writes its
-// own template has said what a new document looks like.
+// existed. When no template is configured and sections.required is set, the
+// body carries a skeleton of the required headings in order.
 func LoadKindTemplate(cfg config.Config, kind string) (string, error) {
 	if cfg.Template != "" || kind == "" {
 		return LoadTemplate(cfg)
 	}
+	if spec, ok := cfg.KindSections(kind); ok && len(spec.Required) > 0 {
+		return KindTemplate + sectionsSkeleton(spec), nil
+	}
 	return KindTemplate, nil
 }
 
-// identityBlock writes the identifier into the frontmatter of a document whose
-// kind declares an identifier pattern. It is written whatever the file name
-// ends up being: the identifier is what people and agents quote, and for a
-// kind whose pattern no file name can hold it is the only place identity can
-// live. A digit-run kind writes none, exactly as a single-kind corpus does —
-// there the file name is the identifier.
+func singleKindTemplateHeader(cfg config.Config) string {
+	return "---\n{{ .IdentityBlock }}title: {{ .Title }}\n" +
+		cfg.EffectiveStatus() + ": {{ .Status }}\n" +
+		"date: {{ .Date }}\n{{ .EdgeBlock }}---\n"
+}
+
+func sectionsSkeleton(spec config.SectionsSpec) string {
+	if len(spec.Required) == 0 {
+		return ""
+	}
+	level := spec.Level
+	if level == 0 {
+		level = 2
+	}
+	hashes := strings.Repeat("#", level)
+	var b strings.Builder
+	for _, entry := range spec.Required {
+		first, _, _ := strings.Cut(entry, "|")
+		heading := strings.TrimSpace(first)
+		if heading == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "\n%s %s\n", hashes, escapeTemplateText(heading))
+	}
+	return b.String()
+}
+
+func escapeTemplateText(s string) string {
+	return strings.ReplaceAll(s, "{{", `{{"{{"}}`)
+}
+
+// identityBlock writes the identifier into the frontmatter when the corpus or
+// kind declares an identifier pattern.
 func identityBlock(cfg config.Config, kind string, id model.ID) string {
+	if kind == "" {
+		if cfg.ID == "" {
+			return ""
+		}
+		return fmt.Sprintf("%s: %s\n", config.KeyID, id)
+	}
 	if spec, declared := cfg.Kind(kind); !declared || spec.ID == "" {
 		return ""
 	}
@@ -252,17 +381,83 @@ func FieldBlock(cfg config.Config, kind string) string {
 }
 
 // openingStatus is the status a new document is created with: the first word
-// of its kind's vocabulary, and `proposed` on a single-kind corpus, which is
-// what every document created before kinds existed opened at.
+// of its vocabulary, falling back to `proposed` on a single-kind corpus with
+// no vocabulary declared.
 func openingStatus(cfg config.Config, kind string) string {
-	if kind == "" {
-		return config.StatusProposed
-	}
 	vocabulary := cfg.KindStatusValues(kind)
 	if len(vocabulary) == 0 {
+		if kind == "" {
+			return config.StatusProposed
+		}
 		return ""
 	}
 	return vocabulary[0]
+}
+
+// opensBinding reports whether status is a binding status under cfg's
+// EffectiveStatus vocabulary (accepted for the built-in ADR/spec presets).
+func opensBinding(cfg config.Config, status string) bool {
+	if strings.TrimSpace(status) == "" {
+		return false
+	}
+	for _, want := range bindingStatusValues(cfg) {
+		if strings.EqualFold(status, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func bindingStatusValues(cfg config.Config) []string {
+	field := cfg.EffectiveStatus()
+	proj, ok := cfg.BindingProjection()
+	if !ok {
+		return []string{config.StatusAccepted}
+	}
+	visited := make(map[string]bool)
+	var values []string
+	var collectProj func(spec config.ProjectionSpec)
+	var collectCond func(cond config.Condition)
+	collectProj = func(spec config.ProjectionSpec) {
+		if visited[spec.Name] {
+			return
+		}
+		visited[spec.Name] = true
+		for _, when := range spec.Whens() {
+			collectCond(when)
+		}
+	}
+	collectCond = func(cond config.Condition) {
+		// Inspect only positive own-node conditions; negated and neighbor (via)
+		// conditions describe predecessors/successors rather than the node's own
+		// binding status.
+		if c, present := cond.Attr[field]; present {
+			if c.Eq != nil && *c.Eq != "" {
+				values = append(values, *c.Eq)
+			}
+			for _, v := range c.SubsetOf {
+				if v != "" {
+					values = append(values, v)
+				}
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(cond.Attr)) {
+			c := cond.Attr[key]
+			if c.Eq != nil && *c.Eq == config.ProjectionTrue {
+				if ref, isProj := cfg.Projection(key); isProj {
+					collectProj(ref)
+				}
+			}
+		}
+		for _, alt := range cond.AnyOf {
+			collectCond(alt)
+		}
+	}
+	collectProj(proj)
+	if len(values) == 0 {
+		return []string{config.StatusAccepted}
+	}
+	return values
 }
 
 // edgeEnds reports, for the document that writes an edge key down, the kinds
@@ -288,65 +483,288 @@ func declarable(spec config.EdgeSpec, kind string) bool {
 	return len(own) == 0 || slices.Contains(own, kind)
 }
 
-// EdgeBlock renders the requested edge keys as a YAML frontmatter fragment,
-// followed — for a document of a declared kind — by a commented stub for every
-// other edge that kind may declare. A stub is a comment rather than an empty
-// key because a key present and naming nothing is the empty_edge finding: the
-// point is to show an author what the configuration offers, not to hand them a
-// document whose first validation fails.
-func EdgeBlock(cfg config.Config, req Request) (string, error) {
-	requested := map[model.EdgeType][]string{
-		config.EdgeSupersedes: req.Supersedes,
-		config.EdgeDependsOn:  req.DependsOn,
-	}
-	declared := make(map[model.EdgeType]bool, len(cfg.Edges))
+type resolvedRef struct {
+	id    model.ID
+	attrs map[string]string
+}
+
+type resolvedRetraction struct {
+	from model.ID
+	edge string
+	to   model.ID
+}
+
+type resolvedRelations struct {
+	byEdge   map[string][]resolvedRef
+	retracts []resolvedRetraction
+}
+
+func declaredEdgeNames(cfg config.Config) []string {
+	names := make([]string, 0, len(cfg.Edges))
 	for _, spec := range cfg.Edges {
-		declared[model.EdgeType(spec.Name)] = true
+		names = append(names, spec.Name)
 	}
-	for _, name := range []model.EdgeType{config.EdgeSupersedes, config.EdgeDependsOn} {
-		if len(requested[name]) > 0 && !declared[name] {
-			return "", fmt.Errorf("edge %q is not declared by the configuration: %w", name, model.ErrInvalidConfig)
-		}
+	slices.Sort(names)
+	return names
+}
+
+func unknownEdgeInputErr(cfg config.Config, flag, edgeType string) error {
+	allowed := declaredEdgeNames(cfg)
+	if len(allowed) == 0 {
+		return fmt.Errorf("%s: unknown edge type %q (no edges configured): %w", flag, edgeType, ErrInvalidInput)
+	}
+	return fmt.Errorf("%s: unknown edge type %q (allowed: %s): %w", flag, edgeType, strings.Join(allowed, ", "), ErrInvalidInput)
+}
+
+func resolveRelations(cfg config.Config, req Request) (resolvedRelations, error) {
+	specs := make(map[string]config.EdgeSpec, len(cfg.Edges))
+	for _, spec := range cfg.Edges {
+		specs[spec.Name] = spec
 	}
 
-	normalizer := cfg.Normalizer()
+	type rawEdge struct {
+		edgeType string
+		ref      string
+		flag     string
+	}
+	rawEdges := make([]rawEdge, 0, len(req.Supersedes)+len(req.DependsOn)+len(req.Edges))
+	for _, ref := range req.Supersedes {
+		rawEdges = append(rawEdges, rawEdge{edgeType: config.EdgeSupersedes.String(), ref: ref, flag: "--supersedes"})
+	}
+	for _, ref := range req.DependsOn {
+		rawEdges = append(rawEdges, rawEdge{edgeType: config.EdgeDependsOn.String(), ref: ref, flag: "--depends-on"})
+	}
+	for _, e := range req.Edges {
+		edgeType := strings.TrimSpace(e.Type)
+		ref := strings.TrimSpace(e.Ref)
+		if edgeType == "" || ref == "" {
+			return resolvedRelations{}, fmt.Errorf("invalid --edge: want <type>=<ref>: %w", ErrInvalidInput)
+		}
+		rawEdges = append(rawEdges, rawEdge{edgeType: edgeType, ref: ref, flag: "--edge"})
+	}
+
+	byEdge := make(map[string][]resolvedRef)
+	for _, item := range rawEdges {
+		spec, declared := specs[item.edgeType]
+		if !declared {
+			return resolvedRelations{}, unknownEdgeInputErr(cfg, item.flag, item.edgeType)
+		}
+		id, ok := cfg.EdgeNormalizer(spec).Normalize(item.ref)
+		if !ok {
+			return resolvedRelations{}, fmt.Errorf("unrecognized reference %q: %w", item.ref, model.ErrUnknownID)
+		}
+		byEdge[item.edgeType] = append(byEdge[item.edgeType], resolvedRef{id: id})
+	}
+
+	// Keep type-wide and per-reference attributes separate so per-reference
+	// overrides always win regardless of flag order.
+	typeAttrs := make(map[string]map[string]string)
+	refAttrs := make(map[string]map[model.ID]map[string]string)
+	for _, attr := range req.EdgeAttrs {
+		if attr.EdgeType == "" || attr.Key == "" || strings.TrimSpace(attr.Value) == "" {
+			return resolvedRelations{}, fmt.Errorf("invalid --edge-attr: want <type>.<key>=<value> or <type>@<ref>.<key>=<value>: %w", ErrInvalidInput)
+		}
+		spec, declared := specs[attr.EdgeType]
+		if !declared {
+			return resolvedRelations{}, unknownEdgeInputErr(cfg, "--edge-attr", attr.EdgeType)
+		}
+		attrSpec, attrDeclared := spec.Attr(attr.Key)
+		if !attrDeclared {
+			if len(spec.Attrs) == 0 {
+				return resolvedRelations{}, fmt.Errorf("--edge-attr: edge %q declares no attributes (got %q): %w",
+					attr.EdgeType, attr.Key, ErrInvalidInput)
+			}
+			return resolvedRelations{}, fmt.Errorf("--edge-attr: unknown attribute %q on edge %q (allowed: %s): %w",
+				attr.Key, attr.EdgeType, strings.Join(spec.AttrNames(), ", "), ErrInvalidInput)
+		}
+		if !attrSpec.Accepts(attr.Value) {
+			return resolvedRelations{}, fmt.Errorf("--edge-attr: invalid value %q for %s.%s, want %s: %w",
+				attr.Value, attr.EdgeType, attr.Key, attrSpec.Wants(), ErrInvalidInput)
+		}
+		entries := byEdge[attr.EdgeType]
+		if len(entries) == 0 {
+			return resolvedRelations{}, fmt.Errorf("--edge-attr: edge %q has no references; pass --edge %s=<ref>: %w",
+				attr.EdgeType, attr.EdgeType, ErrInvalidInput)
+		}
+		if attr.Ref == "" {
+			if typeAttrs[attr.EdgeType] == nil {
+				typeAttrs[attr.EdgeType] = make(map[string]string)
+			}
+			typeAttrs[attr.EdgeType][attr.Key] = attr.Value
+			continue
+		}
+		id, ok := cfg.EdgeNormalizer(spec).Normalize(attr.Ref)
+		if !ok || !cfg.IDShaped(attr.Ref) {
+			return resolvedRelations{}, fmt.Errorf("--edge-attr: reference %q is not an identifier for edge %q: %w",
+				attr.Ref, attr.EdgeType, ErrInvalidInput)
+		}
+		if !slices.ContainsFunc(entries, func(e resolvedRef) bool { return e.id == id }) {
+			return resolvedRelations{}, fmt.Errorf("--edge-attr: reference %q (%s) was not requested on edge %q; pass --edge %s=%s: %w",
+				attr.Ref, id, attr.EdgeType, attr.EdgeType, id, ErrInvalidInput)
+		}
+		if refAttrs[attr.EdgeType] == nil {
+			refAttrs[attr.EdgeType] = make(map[model.ID]map[string]string)
+		}
+		if refAttrs[attr.EdgeType][id] == nil {
+			refAttrs[attr.EdgeType][id] = make(map[string]string)
+		}
+		refAttrs[attr.EdgeType][id][attr.Key] = attr.Value
+	}
+
+	for _, spec := range cfg.Edges {
+		entries := byEdge[spec.Name]
+		if len(entries) == 0 {
+			continue
+		}
+		defaults := typeAttrs[spec.Name]
+		overrides := refAttrs[spec.Name]
+		for i := range entries {
+			if len(defaults) > 0 || len(overrides[entries[i].id]) > 0 {
+				merged := make(map[string]string, len(defaults)+len(overrides[entries[i].id]))
+				maps.Copy(merged, defaults)
+				maps.Copy(merged, overrides[entries[i].id])
+				entries[i].attrs = merged
+			}
+			for _, name := range spec.AttrNames() {
+				attrSpec := spec.Attrs[name]
+				if !attrSpec.Required {
+					continue
+				}
+				if _, present := entries[i].attrs[name]; !present {
+					return resolvedRelations{}, fmt.Errorf("edge %q reference %q is missing required attribute %q (%s); pass --edge-attr %s.%s=<value>: %w",
+						spec.Name, entries[i].id, name, attrSpec.Wants(), spec.Name, name, ErrInvalidInput)
+				}
+			}
+		}
+		byEdge[spec.Name] = entries
+	}
+
+	retracts := make([]resolvedRetraction, 0, len(req.Retracts))
+	for _, r := range req.Retracts {
+		fromRaw := strings.TrimSpace(r.From)
+		edgeRaw := strings.TrimSpace(r.Edge)
+		toRaw := strings.TrimSpace(r.To)
+		if fromRaw == "" || edgeRaw == "" || toRaw == "" {
+			return resolvedRelations{}, fmt.Errorf("invalid --retract: want <from>,<edge>,<to>: %w", ErrInvalidInput)
+		}
+		spec, declared := specs[edgeRaw]
+		if !declared {
+			return resolvedRelations{}, unknownEdgeInputErr(cfg, "--retract", edgeRaw)
+		}
+		fromID, ok := cfg.EndpointNormalizer(spec.From).Normalize(fromRaw)
+		if !ok || !cfg.IDShaped(fromRaw) {
+			return resolvedRelations{}, fmt.Errorf("--retract: from %q is not an identifier: %w", fromRaw, ErrInvalidInput)
+		}
+		toID, ok := cfg.EndpointNormalizer(spec.To).Normalize(toRaw)
+		if !ok || !cfg.IDShaped(toRaw) {
+			return resolvedRelations{}, fmt.Errorf("--retract: to %q is not an identifier: %w", toRaw, ErrInvalidInput)
+		}
+		retracts = append(retracts, resolvedRetraction{from: fromID, edge: spec.Name, to: toID})
+	}
+
+	return resolvedRelations{byEdge: byEdge, retracts: retracts}, nil
+}
+
+// EdgeBlock renders the requested edge keys (and any retracts: entries) as a
+// YAML frontmatter fragment, followed — for a document of a declared kind — by
+// a commented stub for every other edge that kind may declare.
+func EdgeBlock(cfg config.Config, req Request) (string, error) {
+	resolved, err := resolveRelations(cfg, req)
+	if err != nil {
+		return "", err
+	}
+	return formatEdgeBlock(cfg, req.Kind, resolved), nil
+}
+
+func formatEdgeBlock(cfg config.Config, kind string, resolved resolvedRelations) string {
 	var refs, stubs strings.Builder
 	for _, spec := range cfg.Edges {
-		entries := requested[model.EdgeType(spec.Name)]
+		entries := resolved.byEdge[spec.Name]
 		if len(entries) == 0 {
-			if declarable(spec, req.Kind) {
+			if declarable(spec, kind) {
 				writeStub(&stubs, spec)
 			}
 			continue
 		}
-		if err := writeRefs(&refs, spec, entries, normalizer); err != nil {
-			return "", err
+		writeRefs(&refs, spec, entries)
+	}
+	if len(resolved.retracts) > 0 {
+		fmt.Fprintf(&refs, "%s:\n", config.KeyRetracts)
+		for _, r := range resolved.retracts {
+			fmt.Fprintf(&refs, "  - {from: %s, edge: %s, to: %s}\n",
+				yamlDoubleQuote(r.from.String()),
+				yamlPlainOrQuote(r.edge),
+				yamlDoubleQuote(r.to.String()))
 		}
 	}
-	return refs.String() + stubs.String(), nil
+	return refs.String() + stubs.String()
 }
 
-// writeRefs writes one edge key and the references requested under it.
-func writeRefs(b *strings.Builder, spec config.EdgeSpec, refs []string, normalizer config.IDNormalizer) error {
-	// An entry under an edge that requires an attribute is incomplete without
-	// it, and a creation has nothing to put there: refusing says so, where
-	// writing the entry anyway would hand back a document whose first
-	// validation is an edge_attr_missing error.
-	for _, name := range spec.AttrNames() {
-		if spec.Attrs[name].Required {
-			return fmt.Errorf("edge %q requires the attribute %q on every entry, which a created document has no value for: %w",
-				spec.Name, name, model.ErrInvalidConfig)
-		}
-	}
+// writeRefs writes one edge key and the resolved references under it.
+func writeRefs(b *strings.Builder, spec config.EdgeSpec, entries []resolvedRef) {
 	fmt.Fprintf(b, "%s:\n", spec.Key)
-	for _, ref := range refs {
-		id, ok := normalizer.Normalize(ref)
-		if !ok {
-			return fmt.Errorf("unrecognized reference %q: %w", ref, model.ErrUnknownID)
+	for _, entry := range entries {
+		if len(entry.attrs) == 0 {
+			fmt.Fprintf(b, "  - %s\n", yamlDoubleQuote(entry.id.String()))
+			continue
 		}
-		fmt.Fprintf(b, "  - %q\n", id.String())
+		pairs := make([]string, 0, 1+len(entry.attrs))
+		pairs = append(pairs, config.EdgeRefKey+": "+yamlDoubleQuote(entry.id.String()))
+		for _, name := range slices.Sorted(maps.Keys(entry.attrs)) {
+			pairs = append(pairs, name+": "+formatAttrValue(spec.Attrs[name], entry.attrs[name]))
+		}
+		fmt.Fprintf(b, "  - {%s}\n", strings.Join(pairs, ", "))
 	}
-	return nil
+}
+
+var (
+	plainYAMLNumber = regexp.MustCompile(`^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$`)
+	plainYAMLWord   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+)
+
+func formatAttrValue(spec config.EdgeAttrSpec, value string) string {
+	if spec.ValueType() == config.AttrTypeNumber && plainYAMLNumber.MatchString(value) {
+		return value
+	}
+	return yamlDoubleQuote(value)
+}
+
+func yamlPlainOrQuote(s string) string {
+	switch strings.ToLower(s) {
+	case "true", "false", "null", "yes", "no", "on", "off":
+		return yamlDoubleQuote(s)
+	}
+	if plainYAMLWord.MatchString(s) {
+		return s
+	}
+	return yamlDoubleQuote(s)
+}
+
+func yamlDoubleQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // writeStub writes one edge the kind may declare, commented out, with a
@@ -467,6 +885,51 @@ func blockLineEnding(opening, block []byte) []byte {
 	return []byte("\n")
 }
 
+// RenderSupersedeNote expands {id} and {date} in a supersede_note template.
+func RenderSupersedeNote(tmpl string, id model.ID, date string) string {
+	return strings.NewReplacer("{id}", id.String(), "{date}", date).Replace(tmpl)
+}
+
+// AppendNote appends note as the last line of src after a blank line,
+// preserving src's line endings (CRLF stays CRLF). An empty note returns src
+// unchanged.
+func AppendNote(src []byte, note string) []byte {
+	note = strings.TrimRight(note, "\r\n")
+	if note == "" {
+		return src
+	}
+	eol := fileLineEnding(src)
+	if bytes.Equal(eol, []byte("\r\n")) {
+		note = strings.ReplaceAll(note, "\r\n", "\n")
+		note = strings.ReplaceAll(note, "\n", "\r\n")
+	} else {
+		note = strings.ReplaceAll(note, "\r\n", "\n")
+	}
+	doubleEOL := append(bytes.Clone(eol), eol...)
+	var sep []byte
+	switch {
+	case bytes.HasSuffix(src, doubleEOL):
+		sep = nil
+	case bytes.HasSuffix(src, eol) || bytes.HasSuffix(src, []byte("\n")):
+		sep = eol
+	default:
+		sep = doubleEOL
+	}
+	out := make([]byte, 0, len(src)+len(sep)+len(note)+len(eol))
+	out = append(out, src...)
+	out = append(out, sep...)
+	out = append(out, note...)
+	out = append(out, eol...)
+	return out
+}
+
+func fileLineEnding(src []byte) []byte {
+	if bytes.Contains(src, []byte("\r\n")) {
+		return []byte("\r\n")
+	}
+	return []byte("\n")
+}
+
 // Rewrite is a status change that has been computed but not yet written.
 type Rewrite struct {
 	Path    string
@@ -476,8 +939,9 @@ type Rewrite struct {
 }
 
 // planRewrite reads a document and computes its rewritten form without
-// touching the file.
-func planRewrite(path, field, status string) (Rewrite, error) {
+// touching the file. When note is non-empty, it is appended after a blank line
+// preserving the file's line endings.
+func planRewrite(path, field, status, note string) (Rewrite, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return Rewrite{}, fmt.Errorf("stat %s: %w", path, err)
@@ -489,6 +953,9 @@ func planRewrite(path, field, status string) (Rewrite, error) {
 	content, err := RewriteStatus(src, field, status)
 	if err != nil {
 		return Rewrite{}, fmt.Errorf("rewrite %s: %w", path, err)
+	}
+	if note != "" {
+		content = AppendNote(content, note)
 	}
 	return Rewrite{Path: path, Status: status, Content: content, Mode: info.Mode().Perm()}, nil
 }
@@ -502,7 +969,7 @@ func (r Rewrite) apply() error {
 
 // RewriteStatusFile applies RewriteStatus to a file in place.
 func RewriteStatusFile(path, field, status string) error {
-	planned, err := planRewrite(path, field, status)
+	planned, err := planRewrite(path, field, status, "")
 	if err != nil {
 		return err
 	}
@@ -528,11 +995,12 @@ func NewPlan(g *model.Graph, cfg config.Config, req Request) (Plan, error) {
 	if err := noCollision(g); err != nil {
 		return Plan{}, err
 	}
-	superseded, err := documents(g, cfg, req.Supersedes)
+	resolved, err := resolveRelations(cfg, req)
 	if err != nil {
 		return Plan{}, err
 	}
-	if _, err := documents(g, cfg, req.DependsOn); err != nil {
+	superseded, err := verifyTargets(g, cfg, resolved)
+	if err != nil {
 		return Plan{}, err
 	}
 	id, err := identifier(g, cfg, req)
@@ -545,10 +1013,7 @@ func NewPlan(g *model.Graph, cfg config.Config, req Request) (Plan, error) {
 		}
 		return Plan{ID: id, Path: documentPath(cfg, n), Exists: true}, nil
 	}
-	edges, err := EdgeBlock(cfg, req)
-	if err != nil {
-		return Plan{}, err
-	}
+	edges := formatEdgeBlock(cfg, req.Kind, resolved)
 	tmpl, err := LoadKindTemplate(cfg, req.Kind)
 	if err != nil {
 		return Plan{}, err
@@ -557,13 +1022,14 @@ func NewPlan(g *model.Graph, cfg config.Config, req Request) (Plan, error) {
 	if date.IsZero() {
 		date = time.Now()
 	}
+	dateText := date.Format(DateLayout)
 	status := openingStatus(cfg, req.Kind)
 	doc, err := Render(tmpl, TemplateData{
 		ID:            id,
 		Kind:          req.Kind,
 		Title:         req.Title,
 		Status:        status,
-		Date:          date.Format(DateLayout),
+		Date:          dateText,
 		IdentityBlock: identityBlock(cfg, req.Kind, id),
 		StatusBlock:   statusBlock(cfg, req.Kind, status),
 		FieldBlock:    FieldBlock(cfg, req.Kind),
@@ -577,16 +1043,47 @@ func NewPlan(g *model.Graph, cfg config.Config, req Request) (Plan, error) {
 		ID:       id,
 		Path:     filepath.Join(documentsDir(cfg, req.Kind), KindFilename(cfg, req.Kind, id, req.Title)),
 		Content:  doc,
-		Rewrites: make([]Rewrite, 0, len(superseded)),
+		Rewrites: []Rewrite{},
 	}
-	for _, n := range superseded {
-		planned, err := planRewrite(documentPath(cfg, n), cfg.StatusField, config.StatusSuperseded)
-		if err != nil {
-			return Plan{}, err
+	// ADR 0009: only a successor opening in a binding status replaces its
+	// predecessors; non-binding openings leave predecessors intact until
+	// promotion.
+	if opensBinding(cfg, status) && len(superseded) > 0 {
+		var note string
+		if cfg.SupersedeNote != "" {
+			note = RenderSupersedeNote(cfg.SupersedeNote, id, dateText)
 		}
-		plan.Rewrites = append(plan.Rewrites, planned)
+		plan.Rewrites = make([]Rewrite, 0, len(superseded))
+		seen := make(map[model.ID]bool, len(superseded))
+		for _, n := range superseded {
+			if seen[n.ID] {
+				continue
+			}
+			seen[n.ID] = true
+			planned, err := planRewrite(documentPath(cfg, n), cfg.EffectiveStatus(), config.StatusSuperseded, note)
+			if err != nil {
+				return Plan{}, err
+			}
+			plan.Rewrites = append(plan.Rewrites, planned)
+		}
 	}
 	return plan, nil
+}
+
+func verifyTargets(g *model.Graph, cfg config.Config, resolved resolvedRelations) ([]*model.Node, error) {
+	var superseded []*model.Node
+	for _, spec := range cfg.Edges {
+		for _, entry := range resolved.byEdge[spec.Name] {
+			n, ok := g.Nodes[entry.id]
+			if !ok {
+				return nil, fmt.Errorf("unknown document %s: %w", entry.id, model.ErrUnknownID)
+			}
+			if spec.Name == config.EdgeSupersedes.String() {
+				superseded = append(superseded, n)
+			}
+		}
+	}
+	return superseded, nil
 }
 
 // noCollision refuses a corpus in which two files claim one identifier: the
@@ -605,10 +1102,17 @@ func noCollision(g *model.Graph) error {
 func identifier(g *model.Graph, cfg config.Config, req Request) (model.ID, error) {
 	if req.Kind == "" {
 		if req.ID == "" {
+			if cfg.ID != "" {
+				return "", fmt.Errorf("corpus reads identifiers as %s, which cannot be auto-numbered: pass --id: %w",
+					cfg.ID, ErrInvalidInput)
+			}
 			return NextID(g, cfg)
 		}
 		id, ok := cfg.Normalizer().Normalize(req.ID)
 		if !ok {
+			if cfg.ID != "" {
+				return "", fmt.Errorf("%q does not match id pattern %s: %w", req.ID, cfg.ID, model.ErrUnknownID)
+			}
 			return "", fmt.Errorf("unrecognized reference %q: %w", req.ID, model.ErrUnknownID)
 		}
 		return id, nil
@@ -672,23 +1176,6 @@ func writeNew(path string, content []byte) error {
 		return fmt.Errorf("close %s: %w", path, err)
 	}
 	return nil
-}
-
-func documents(g *model.Graph, cfg config.Config, refs []string) ([]*model.Node, error) {
-	normalizer := cfg.Normalizer()
-	out := make([]*model.Node, 0, len(refs))
-	for _, ref := range refs {
-		id, ok := normalizer.Normalize(ref)
-		if !ok {
-			return nil, fmt.Errorf("unrecognized reference %q: %w", ref, model.ErrUnknownID)
-		}
-		n, ok := g.Nodes[id]
-		if !ok {
-			return nil, fmt.Errorf("unknown document %s: %w", id, model.ErrUnknownID)
-		}
-		out = append(out, n)
-	}
-	return out, nil
 }
 
 // documentPath reads a bare file name as relative to the documents directory;

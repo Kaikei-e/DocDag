@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -80,10 +82,27 @@ func DiffJSON(w io.Writer, d graph.GraphDiff, header Header) error {
 }
 
 func nonNilEdgeDiff(e graph.EdgeDiff) graph.EdgeDiff {
+	var changed []graph.EdgeAttrChange
+	if len(e.Changed) > 0 {
+		changed = make([]graph.EdgeAttrChange, len(e.Changed))
+		for i, c := range e.Changed {
+			c.Before = nonNilMap(c.Before)
+			c.After = nonNilMap(c.After)
+			changed[i] = c
+		}
+	}
 	return graph.EdgeDiff{
 		Added:   nonNilSlice(e.Added),
 		Removed: nonNilSlice(e.Removed),
+		Changed: changed,
 	}
+}
+
+func nonNilMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
 }
 
 func nonNilDocumentDiff(d graph.DocumentDiff) graph.DocumentDiff {
@@ -107,7 +126,7 @@ func diffEntries(d graph.GraphDiff) []diffEntry {
 		rest  string
 		loc   model.Location
 	}
-	total := len(d.Edges.Added) + len(d.Edges.Removed) + len(d.Status) + len(d.Documents.Added) + len(d.Documents.Removed)
+	total := len(d.Edges.Added) + len(d.Edges.Removed) + len(d.Edges.Changed) + len(d.Status) + len(d.Documents.Added) + len(d.Documents.Removed)
 	if total == 0 {
 		return nil
 	}
@@ -117,6 +136,13 @@ func diffEntries(d graph.GraphDiff) []diffEntry {
 	}
 	for _, e := range d.Edges.Removed {
 		raw = append(raw, rawEntry{"-", e.Type.String(), fmt.Sprintf("%s -> %s", e.From, e.To), e.Location})
+	}
+	for _, e := range d.Edges.Changed {
+		rest := fmt.Sprintf("%s -> %s", e.From, e.To)
+		if attrs := formatEdgeAttrChanges(e.Before, e.After); attrs != "" {
+			rest += ": " + attrs
+		}
+		raw = append(raw, rawEntry{"~", e.Type.String(), rest, e.Location})
 	}
 	for _, s := range d.Status {
 		raw = append(raw, rawEntry{"~", "status", fmt.Sprintf("%s: %s -> %s", s.ID, s.From, s.To), s.Location})
@@ -141,6 +167,30 @@ func diffEntries(d graph.GraphDiff) []diffEntry {
 		entries[i] = diffEntry{loc: r.loc, line: lines[i]}
 	}
 	return entries
+}
+
+func formatEdgeAttrChanges(before, after map[string]string) string {
+	keys := make(map[string]struct{}, len(before)+len(after))
+	for k := range before {
+		keys[k] = struct{}{}
+	}
+	for k := range after {
+		keys[k] = struct{}{}
+	}
+	parts := make([]string, 0, len(keys))
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		bVal, inBefore := before[k]
+		aVal, inAfter := after[k]
+		switch {
+		case !inBefore && inAfter:
+			parts = append(parts, fmt.Sprintf("+%s=%s", k, aVal))
+		case inBefore && !inAfter:
+			parts = append(parts, fmt.Sprintf("-%s=%s", k, bVal))
+		case bVal != aVal:
+			parts = append(parts, fmt.Sprintf("%s: %s -> %s", k, bVal, aVal))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func bindingLine(b graph.BindingDelta) string {

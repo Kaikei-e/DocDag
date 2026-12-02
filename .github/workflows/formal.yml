@@ -1,0 +1,47 @@
+name: Formal
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - formal/**
+      - internal/lint/**
+      - internal/graph/check.go
+      - model/model.go
+      - .github/workflows/formal.yml
+  pull_request:
+    paths:
+      - formal/**
+      - internal/lint/**
+      - internal/graph/check.go
+      - model/model.go
+      - .github/workflows/formal.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lean-formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install elan
+        shell: bash
+        run: |
+          curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build Lean proofs
+        working-directory: formal
+        run: lake build
+      - name: Regenerate formal test vectors
+        working-directory: formal
+        shell: bash
+        run: lake exe gen_vectors > ../internal/lint/testdata/formal/vectors.json
+      - name: Check vectors are up to date
+        run: git diff --exit-code

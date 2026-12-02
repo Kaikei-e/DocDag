@@ -74,7 +74,14 @@ func TestStatsJSON(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := run(t, "stats", "--format", "json", "--dir", fixture(t, tt.fixture))
 			assertExit(t, got, 0)
-			stats := decodeJSON[graph.Statistics](t, got.stdout)
+			report := decodeJSON[render.StatsReport](t, got.stdout)
+			if report.SchemaVersion != render.StatsSchemaVersion {
+				t.Errorf("schema_version = %d, want %d", report.SchemaVersion, render.StatsSchemaVersion)
+			}
+			if report.PresetVersion != config.ADRPresetVersion {
+				t.Errorf("preset_version = %d, want %d", report.PresetVersion, config.ADRPresetVersion)
+			}
+			stats := report.Statistics
 
 			if stats.Documents != tt.want.Documents {
 				t.Errorf("documents = %d, want %d", stats.Documents, tt.want.Documents)
@@ -212,6 +219,15 @@ func TestStatsFieldsJSON(t *testing.T) {
 
 	assertExit(t, got, 0)
 	report := decodeJSON[render.FieldUsageReport](t, got.stdout)
+	if report.SchemaVersion != render.FieldUsageSchemaVersion {
+		t.Errorf("schema_version = %d, want %d", report.SchemaVersion, render.FieldUsageSchemaVersion)
+	}
+	if report.PresetVersion != 3 {
+		t.Errorf("preset_version = %d, want 3", report.PresetVersion)
+	}
+	if report.AsOf != "" || report.At != "" {
+		t.Errorf("unexpected header metadata as_of=%q at=%q", report.AsOf, report.At)
+	}
 	byName := map[string]graph.FieldUsage{}
 	for _, u := range report.Fields {
 		byName[u.Field] = u
@@ -325,4 +341,20 @@ func TestStatsOverAStandard(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestStatsFieldsJSONCarriesAtWhenRequested(t *testing.T) {
+	dir := gitRepo(t, testFieldDocs())
+	t.Chdir(dir)
+
+	got := run(t, "stats", "--fields", "--format", "json", "--at", "HEAD")
+
+	assertExit(t, got, 0)
+	report := decodeJSON[render.FieldUsageReport](t, got.stdout)
+	if report.SchemaVersion != render.FieldUsageSchemaVersion || report.PresetVersion != 3 || report.At != "HEAD" {
+		t.Errorf("header = %+v, want schema_version=1 preset_version=3 at=HEAD", report)
+	}
+	if strings.Contains(got.stdout, `"as_of"`) {
+		t.Errorf("stats --fields should not emit as_of: %s", got.stdout)
+	}
 }

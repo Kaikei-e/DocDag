@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Kaikei-e/DocDag/config"
+	"github.com/Kaikei-e/DocDag/internal/parse"
 	"github.com/Kaikei-e/DocDag/model"
 )
 
@@ -206,6 +207,87 @@ func TestCheckSections(t *testing.T) {
 		got := CheckSections(g, cfg)
 		if len(got) != 2 {
 			t.Fatalf("got %d findings, want 2 (both H2 missing): %+v", len(got), got)
+		}
+	})
+
+	t.Run("uses in-memory body rather than re-reading disk", func(t *testing.T) {
+		dir := t.TempDir()
+		p := writeTestDoc(t, dir, "0001-good.md", "---\ntitle: T\nstatus: accepted\n---\n\n## Context\n\nText.\n\n## Decision\n\nText.\n")
+		cfg := config.ADRPreset()
+		cfg.Sections = &config.SectionsSpec{
+			Required: []string{"Context", "Decision"},
+			Ordered:  true,
+		}
+		docs, err := parse.Dir(dir, cfg)
+		if err != nil {
+			t.Fatalf("parse.Dir: %v", err)
+		}
+		g := Build(docs, cfg)
+		if g.Nodes["0001"].BodyLine <= 0 {
+			t.Fatalf("BodyLine = %d, want > 0", g.Nodes["0001"].BodyLine)
+		}
+
+		// Strip headings on disk after building the graph; check must still see the parsed body.
+		writeTestDoc(t, dir, "0001-good.md", "---\ntitle: T\nstatus: accepted\n---\n\nNo headings left.\n")
+		if got := CheckSections(g, cfg); len(got) != 0 {
+			t.Fatalf("after editing disk: got %+v, want none", got)
+		}
+
+		if err := os.Remove(p); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if got := CheckSections(g, cfg); len(got) != 0 {
+			t.Fatalf("after deleting disk file: got %+v, want none", got)
+		}
+	})
+
+	t.Run("reports parsed missing and out-of-order sections even after disk is fixed", func(t *testing.T) {
+		dir := t.TempDir()
+		// Line 1..4: frontmatter, Line 5: blank, Line 6: ## Decision, Line 7: blank, Line 8: ## Context
+		writeTestDoc(t, dir, "0001-bad.md", "---\ntitle: T\nstatus: accepted\n---\n\n## Decision\n\n## Context\n")
+		cfg := config.ADRPreset()
+		cfg.Sections = &config.SectionsSpec{
+			Required: []string{"Context", "Decision", "Consequences"},
+			Ordered:  true,
+		}
+		docs, err := parse.Dir(dir, cfg)
+		if err != nil {
+			t.Fatalf("parse.Dir: %v", err)
+		}
+		g := Build(docs, cfg)
+
+		writeTestDoc(t, dir, "0001-bad.md", "---\ntitle: T\nstatus: accepted\n---\n\n## Context\n\n## Decision\n\n## Consequences\n")
+		got := CheckSections(g, cfg)
+		if len(got) != 2 {
+			t.Fatalf("got %d findings, want 2: %+v", len(got), got)
+		}
+		missing := testAssertSingleFinding(t, got, model.RuleMissingSection, model.SeverityError, "0001")
+		if missing.Location.Line != 5 || !strings.Contains(missing.Detail, "Consequences") {
+			t.Errorf("missing finding = %+v, want Consequences at line 5", missing)
+		}
+		order := testAssertSingleFinding(t, got, model.RuleSectionOrder, model.SeverityError, "0001")
+		if order.Location.Line != 8 || !strings.Contains(order.Detail, "Context") {
+			t.Errorf("order finding = %+v, want Context at line 8", order)
+		}
+	})
+
+	t.Run("empty parsed body with BodyLine > 0 does not fall back to disk", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTestDoc(t, dir, "0001-empty.md", "---\ntitle: T\nstatus: accepted\n---\n")
+		cfg := config.ADRPreset()
+		cfg.Sections = &config.SectionsSpec{
+			Required: []string{"Context"},
+		}
+		docs, err := parse.Dir(dir, cfg)
+		if err != nil {
+			t.Fatalf("parse.Dir: %v", err)
+		}
+		g := Build(docs, cfg)
+
+		writeTestDoc(t, dir, "0001-empty.md", "---\ntitle: T\nstatus: accepted\n---\n\n## Context\n")
+		f := testAssertSingleFinding(t, CheckSections(g, cfg), model.RuleMissingSection, model.SeverityError, "0001")
+		if f.Location.Line != 5 {
+			t.Errorf("location line = %d, want 5", f.Location.Line)
 		}
 	})
 }

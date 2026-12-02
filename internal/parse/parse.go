@@ -32,10 +32,11 @@ const markdownExt = ".md"
 //
 // Kind is the kind whose directory the file was read from, empty on a
 // single-kind corpus. Identity is the token the identifier was read from: the
-// file name under the single-kind rules, and under a kind the frontmatter id
-// where the document writes one and the name's stem where it does not. A
-// finding quotes it when the token yields no identifier at all, which is the
-// one case where a document exists with an empty ID.
+// file name under the default single-kind rules, and under a declared id
+// pattern (top-level or per-kind) the frontmatter id where the document writes
+// one and the name's stem where it does not. A finding quotes it when the token
+// yields no identifier at all, which is the one case where a document exists
+// with an empty ID.
 type Document struct {
 	Path            string
 	Name            string
@@ -324,14 +325,23 @@ func recordKeyLine(lines map[string]int, value *ast.MappingValueNode) {
 }
 
 // File parses one Markdown file under the single-kind identity rules: the file
-// name carries the identity. A frontmatter decode failure is recorded on the
-// returned document rather than returned, so later checks still run.
+// name carries the identity by default, or frontmatter id (falling back to the
+// filename stem) when cfg.ID is set. A frontmatter decode failure is recorded
+// on the returned document rather than returned, so later checks still run.
 func File(path string, cfg config.Config) (*Document, error) {
 	doc, err := readDocument(path)
 	if err != nil {
 		return nil, err
 	}
 	norm := cfg.Normalizer()
+	if cfg.ID != "" {
+		doc.Identity = declaredIdentity(doc)
+		if id, ok := norm.Normalize(doc.Identity); ok && id != "" {
+			doc.ID = id
+			doc.MatchesPattern = true
+		}
+		return doc, nil
+	}
 	doc.MatchesPattern = norm.MatchesFilename(doc.Name)
 	doc.Identity = doc.Name
 	if id, ok := norm.Normalize(doc.Name); ok {
@@ -356,14 +366,18 @@ func KindFile(path string, cfg config.Config, kind string) (*Document, error) {
 	// passed over in silence.
 	doc.MatchesPattern = true
 	norm := cfg.KindNormalizer(kind)
-	doc.Identity = strings.TrimSuffix(doc.Name, markdownExt)
-	if written, ok := Attr(doc.Frontmatter, config.KeyID); ok {
-		doc.Identity = strings.TrimSpace(written)
-	}
+	doc.Identity = declaredIdentity(doc)
 	if id, ok := norm.Normalize(doc.Identity); ok {
 		doc.ID = id
 	}
 	return doc, nil
+}
+
+func declaredIdentity(doc *Document) string {
+	if written, ok := Attr(doc.Frontmatter, config.KeyID); ok {
+		return strings.TrimSpace(written)
+	}
+	return strings.TrimSuffix(doc.Name, markdownExt)
 }
 
 // readDocument reads one Markdown file into a document: the frontmatter split
@@ -423,7 +437,10 @@ func LocalPath(base, path string) string {
 	return filepath.ToSlash(rel)
 }
 
-func isExempt(name, dir string, cfg config.Config) bool {
+// IsExempt reports whether name in dir is a conventional non-document file
+// (dotfile, underscore-prefixed note, README/index/template, or the configured
+// template) that directory scans skip.
+func IsExempt(name, dir string, cfg config.Config) bool {
 	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
 		return true
 	}
@@ -439,10 +456,9 @@ func isExempt(name, dir string, cfg config.Config) bool {
 	return false
 }
 
-// Dir parses the Markdown files directly in dir whose name matches the preset
-// filename pattern. The name carries the identity, so a file named anything
-// else is not a managed document, whatever its frontmatter says. Non-matching
-// files are not returned as documents.
+// Dir parses the Markdown files directly in dir whose name (or frontmatter id
+// when cfg.ID is set) matches the configured identity pattern. Exempt and
+// non-matching files are not returned as documents.
 func Dir(dir string, cfg config.Config) ([]*Document, error) {
 	entries, err := markdownEntries(dir)
 	if err != nil {
@@ -450,6 +466,9 @@ func Dir(dir string, cfg config.Config) ([]*Document, error) {
 	}
 	docs := make([]*Document, 0, len(entries))
 	for _, name := range entries {
+		if IsExempt(name, dir, cfg) {
+			continue
+		}
 		doc, err := File(filepath.Join(dir, name), cfg)
 		if err != nil {
 			return nil, err
@@ -469,10 +488,25 @@ func Unmanaged(dir string, cfg config.Config) []string {
 	if err != nil {
 		return nil
 	}
+	if cfg.ID != "" {
+		// With cfg.ID, identity can come from frontmatter id: rather than the
+		// filename alone, so management is decided by parsing the file.
+		var unmanaged []string
+		for _, name := range entries {
+			if IsExempt(name, dir, cfg) {
+				continue
+			}
+			doc, err := File(filepath.Join(dir, name), cfg)
+			if err != nil || !doc.MatchesPattern || doc.ID == "" {
+				unmanaged = append(unmanaged, filepath.Join(dir, name))
+			}
+		}
+		return unmanaged
+	}
 	norm := cfg.Normalizer()
 	var unmanaged []string
 	for _, name := range entries {
-		if isExempt(name, dir, cfg) {
+		if IsExempt(name, dir, cfg) {
 			continue
 		}
 		if !norm.MatchesFilename(name) {
@@ -486,10 +520,11 @@ func Unmanaged(dir string, cfg config.Config) []string {
 	return unmanaged
 }
 
-// KindDir parses every Markdown file directly in one kind's directory. Unlike
-// Dir it skips nothing: the directory is what declares a file a document of
-// this kind, so a file that yields no identity is a finding rather than another
-// tool's file.
+// KindDir parses every non-exempt Markdown file directly in one kind's
+// directory. Unlike Dir it still keeps non-exempt files that yield no
+// identity: the directory is what declares a file a document of this kind, so
+// a non-exempt file without an identity is a finding rather than another tool's
+// file.
 func KindDir(dir string, cfg config.Config, kind string) ([]*Document, error) {
 	entries, err := markdownEntries(dir)
 	if err != nil {
@@ -497,6 +532,9 @@ func KindDir(dir string, cfg config.Config, kind string) ([]*Document, error) {
 	}
 	docs := make([]*Document, 0, len(entries))
 	for _, name := range entries {
+		if IsExempt(name, dir, cfg) {
+			continue
+		}
 		doc, err := KindFile(filepath.Join(dir, name), cfg, kind)
 		if err != nil {
 			return nil, err

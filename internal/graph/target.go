@@ -158,11 +158,19 @@ func leafBreakers(g *model.Graph, cfg config.Config, ctx evalContext, spec confi
 		return nil
 	}
 	breakers := slices.Clone(ctx.ix.neighbors(target, model.EdgeType(spec.Target.LeafOf), true))
-	if n, known := g.Node(target); known && ctx.periods.Declared(n.ID) {
-		breakers = slices.DeleteFunc(breakers, func(id model.ID) bool {
-			return !replaces(g, cfg, ctx.periods, id)
-		})
+	targetHasPeriod := false
+	if n, known := g.Node(target); known {
+		targetHasPeriod = ctx.periods.Declared(n.ID)
 	}
+	// Check period eligibility when either endpoint declares a period, so a
+	// period-bearing successor that has not taken effect cannot break an
+	// unperioded target either.
+	breakers = slices.DeleteFunc(breakers, func(id model.ID) bool {
+		if !targetHasPeriod && !ctx.periods.Declared(id) {
+			return false
+		}
+		return !replaces(g, cfg, ctx.periods, id)
+	})
 	slices.Sort(breakers)
 	return slices.Compact(breakers)
 }

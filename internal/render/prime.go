@@ -55,12 +55,19 @@ type PrimeReport struct {
 	Commands         []PrimeCommand  `json:"commands"`
 }
 
-// PrimeHint is the JSON and text payload of `docdag prime --hint <path>`.
+// PrimeHintSchemaVersion is the version of the JSON hint `docdag prime --hint`
+// and `docdag prime --hint-command` write.
+const PrimeHintSchemaVersion = 1
+
+// PrimeHint is the JSON and text payload of `docdag prime --hint <path>` and
+// `docdag prime --hint-command <shell-command>`.
 type PrimeHint struct {
-	Managed bool   `json:"managed"`
-	Kind    string `json:"kind"`
-	Path    string `json:"path"`
-	Hint    string `json:"hint"`
+	SchemaVersion int    `json:"schema_version"`
+	Managed       bool   `json:"managed"`
+	Kind          string `json:"kind"`
+	Path          string `json:"path"`
+	Command       string `json:"command,omitempty"`
+	Hint          string `json:"hint"`
 }
 
 // PrimeText writes the compact, corpus-adaptive brief for coding agents.
@@ -87,11 +94,13 @@ func PrimeText(w io.Writer, r PrimeReport) error {
 	if len(r.RequiredSections) > 0 {
 		out.printf("required sections: %s\n", strings.Join(r.RequiredSections, ", "))
 	}
-	out.printf("Prefer docdag over Glob/Grep/Read on managed docs (one call replaces reading the directory):\n")
+	out.printf("Prefer docdag over Glob/Grep/Read on managed docs (and avoid shell grep/sed/cat/head):\n")
 	for _, cmd := range r.Commands {
 		switch {
 		case cmd.Intent == "context" && cmd.Command == "docdag context <ref>" && r.SampleRef != "":
 			out.printf("  %s (e.g. docdag context %s)\n", cmd.Command, r.SampleRef)
+		case cmd.Intent == "section":
+			out.printf("  %s  # full section (tables/lists)\n", cmd.Command)
 		case cmd.Intent == "impact":
 			out.printf("  %s  # impact\n", cmd.Command)
 		default:
@@ -100,6 +109,16 @@ func PrimeText(w io.Writer, r PrimeReport) error {
 	}
 	if r.HasPeriods {
 		out.printf("  add --as-of YYYY-MM-DD to query/validate for another day\n")
+	}
+	if len(r.Edges) > 0 {
+		edges := slices.Clone(r.Edges)
+		slices.Sort(edges)
+		if len(edges) <= 3 {
+			out.printf("Before adding %s edges, run docdag context <id> for each target — never link by title alone.\n",
+				strings.Join(edges, "/"))
+		} else {
+			out.printf("Before adding typed edges, run docdag context <id> for each target — never link by title alone.\n")
+		}
 	}
 	if out.err != nil {
 		return fmt.Errorf("write prime report: %w", out.err)
@@ -156,8 +175,9 @@ func PrimeHintText(w io.Writer, h PrimeHint) error {
 	return nil
 }
 
-// PrimeHintJSON writes a single-path guidance tip as JSON.
+// PrimeHintJSON writes a single-path guidance tip as versioned JSON.
 func PrimeHintJSON(w io.Writer, h PrimeHint) error {
+	h.SchemaVersion = PrimeHintSchemaVersion
 	if err := writeJSON(w, h); err != nil {
 		return fmt.Errorf("write prime hint: %w", err)
 	}

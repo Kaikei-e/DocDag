@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Kaikei-e/DocDag/config"
+	"github.com/Kaikei-e/DocDag/internal/parse"
 	"github.com/Kaikei-e/DocDag/model"
 )
 
@@ -994,6 +995,290 @@ func TestBindingSetMatchesResolveWithPendingInvariant(t *testing.T) {
 		}
 		testAssertIDs(t, "ResolveWithPending", resolved, testIDs("0001"))
 		wantPending := []PendingSuccessor{{ID: "0002", Predecessor: "0001", Status: config.StatusSuperseded}}
+		if !slices.Equal(pending, wantPending) {
+			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
+		}
+	})
+}
+
+func TestResolveWithPendingUsesConfiguredBindingProjection(t *testing.T) {
+	day := func(y int, m time.Month, d int) time.Time {
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+
+	t.Run("custom binding projection excludes non-matching accepted successor", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.Projections = []config.ProjectionSpec{{
+			Name: "prod_binding",
+			When: config.Condition{
+				Attr: map[string]config.AttrCondition{
+					config.DefaultStatusField: testAttrEq(config.StatusAccepted),
+					"tier":                    testAttrEq("prod"),
+				},
+				Not: &config.Condition{
+					ViaInbound: &config.ViaCondition{
+						Edge: config.EdgeSupersedes.String(),
+						Attr: map[string]config.AttrCondition{
+							config.DefaultStatusField: testAttrEq(config.StatusAccepted),
+							"tier":                    testAttrEq("prod"),
+						},
+					},
+				},
+			},
+		}}
+		cfg.Binding = "prod_binding"
+
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"tier": "prod"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"tier": "staging"}),
+			},
+			[]model.Edge{testEdge("0002", "0001", config.EdgeSupersedes)},
+			nil,
+		)
+
+		testAssertIDs(t, "BindingSet", BindingSet(g, cfg, testAsOf), testIDs("0001"))
+
+		got, pending, err := ResolveWithPending(g, cfg, "0001", config.EdgeSupersedes, testAsOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending: %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending", got, testIDs("0001"))
+		wantPending := []PendingSuccessor{{ID: "0002", Predecessor: "0001", Status: config.StatusAccepted}}
+		if !slices.Equal(pending, wantPending) {
+			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
+		}
+	})
+
+	t.Run("custom binding projection with custom status walks superseded chain", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.StatusValues = []string{"draft", "approved", "archived"}
+		cfg.Projections = []config.ProjectionSpec{{
+			Name: "approved_binding",
+			When: config.Condition{
+				Attr: map[string]config.AttrCondition{
+					config.DefaultStatusField: testAttrEq("approved"),
+				},
+				Not: &config.Condition{
+					ViaInbound: &config.ViaCondition{
+						Edge: config.EdgeSupersedes.String(),
+						Attr: map[string]config.AttrCondition{
+							config.DefaultStatusField: testAttrEq("approved"),
+						},
+					},
+				},
+			},
+		}}
+		cfg.Binding = "approved_binding"
+
+		g := testGraph(
+			[]*model.Node{
+				testNode("0001", "archived"),
+				testNode("0002", "archived"),
+				testNode("0003", "approved"),
+				testNode("0004", "draft"),
+			},
+			[]model.Edge{
+				testEdge("0002", "0001", config.EdgeSupersedes),
+				testEdge("0003", "0002", config.EdgeSupersedes),
+				testEdge("0004", "0003", config.EdgeSupersedes),
+			},
+			nil,
+		)
+
+		testAssertIDs(t, "BindingSet", BindingSet(g, cfg, testAsOf), testIDs("0003"))
+
+		got, pending, err := ResolveWithPending(g, cfg, "0001", config.EdgeSupersedes, testAsOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending: %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending", got, testIDs("0003"))
+		wantPending := []PendingSuccessor{{ID: "0004", Predecessor: "0003", Status: "draft"}}
+		if !slices.Equal(pending, wantPending) {
+			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
+		}
+	})
+
+	t.Run("spec preset binding effective_must stops at unenforced accepted successor", func(t *testing.T) {
+		cfg := config.SpecPreset()
+		cfg.Binding = config.ProjectionEffectiveMust
+
+		g := Build([]*parse.Document{
+			testTopicDoc(testTopic),
+			testClause("UZ-V-001", config.ModalityMUST, []string{testTopic}, nil),
+			testClause("UZ-V-002", config.ModalityMUST, []string{testTopic}, map[string]any{
+				config.EdgeSupersedes.String(): testSupersedes("UZ-V-001"),
+			}),
+			testEnforcing("UZ-V-001"),
+		}, cfg)
+
+		if slices.Contains(BindingSet(g, cfg, testAsOf), model.ID("UZ-V-002")) {
+			t.Fatalf("BindingSet unexpectedly contains unenforced UZ-V-002")
+		}
+
+		got, pending, err := ResolveWithPending(g, cfg, "UZ-V-001", config.EdgeSupersedes, testAsOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending: %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending", got, testIDs("UZ-V-001"))
+		wantPending := []PendingSuccessor{{ID: "UZ-V-002", Predecessor: "UZ-V-001", Status: config.StatusAccepted}}
+		if !slices.Equal(pending, wantPending) {
+			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
+		}
+
+		gEnforced := Build([]*parse.Document{
+			testTopicDoc(testTopic),
+			testClause("UZ-V-001", config.ModalityMUST, []string{testTopic}, map[string]any{
+				config.DefaultStatusField: config.StatusSuperseded,
+			}),
+			testClause("UZ-V-002", config.ModalityMUST, []string{testTopic}, map[string]any{
+				config.EdgeSupersedes.String(): testSupersedes("UZ-V-001"),
+			}),
+			testEnforcing("UZ-V-002"),
+		}, cfg)
+
+		testAssertIDs(t, "BindingSet(enforced)", BindingSet(gEnforced, cfg, testAsOf), testIDs("UZ-V-002"))
+		got, pending, err = ResolveWithPending(gEnforced, cfg, "UZ-V-001", config.EdgeSupersedes, testAsOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending(enforced): %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending(enforced)", got, testIDs("UZ-V-002"))
+		if len(pending) != 0 {
+			t.Fatalf("pending = %+v, want empty", pending)
+		}
+	})
+
+	t.Run("spec preset stops at accepted clause missing modality and walks superseded chain", func(t *testing.T) {
+		cfg := config.SpecPreset()
+
+		gMissingMod := Build([]*parse.Document{
+			testTopicDoc(testTopic),
+			testClause("UZ-V-001", config.ModalitySHOULD, []string{testTopic}, nil),
+			testKindDoc(config.KindClause, "UZ-V-002", map[string]any{
+				config.DefaultStatusField:      config.StatusAccepted,
+				config.EdgeAbout.String():      []any{testTopic},
+				config.EdgeSupersedes.String(): testSupersedes("UZ-V-001"),
+			}),
+		}, cfg)
+
+		if slices.Contains(BindingSet(gMissingMod, cfg, testAsOf), model.ID("UZ-V-002")) {
+			t.Fatalf("BindingSet unexpectedly contains UZ-V-002 without modality")
+		}
+		got, pending, err := ResolveWithPending(gMissingMod, cfg, "UZ-V-001", config.EdgeSupersedes, testAsOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending: %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending", got, testIDs("UZ-V-001"))
+		wantPending := []PendingSuccessor{{ID: "UZ-V-002", Predecessor: "UZ-V-001", Status: config.StatusAccepted}}
+		if !slices.Equal(pending, wantPending) {
+			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
+		}
+
+		// Multi-hop spec chain across dates, including an intermediate node
+		// superseded by a later in-force successor while still status: accepted.
+		gChain := Build([]*parse.Document{
+			testTopicDoc(testTopic),
+			testClause("UZ-V-001", config.ModalitySHOULD, []string{testTopic}, map[string]any{
+				config.FieldInForceFrom: "2026-01-01",
+			}),
+			testClause("UZ-V-002", config.ModalitySHOULD, []string{testTopic}, map[string]any{
+				config.FieldInForceFrom:        "2026-06-01",
+				config.EdgeSupersedes.String(): testSupersedes("UZ-V-001"),
+			}),
+			testClause("UZ-V-003", config.ModalitySHOULD, []string{testTopic}, map[string]any{
+				config.FieldInForceFrom:        "2026-09-01",
+				config.EdgeSupersedes.String(): testSupersedes("UZ-V-002"),
+			}),
+		}, cfg)
+
+		for _, tt := range []struct {
+			name        string
+			asOf        time.Time
+			want        []model.ID
+			wantPending []PendingSuccessor
+		}{
+			{
+				name:        "before first replacement",
+				asOf:        day(2026, time.May, 1),
+				want:        testIDs("UZ-V-001"),
+				wantPending: []PendingSuccessor{{ID: "UZ-V-002", Predecessor: "UZ-V-001", Status: "not in force"}},
+			},
+			{
+				name:        "between first and second replacement",
+				asOf:        day(2026, time.July, 1),
+				want:        testIDs("UZ-V-002"),
+				wantPending: []PendingSuccessor{{ID: "UZ-V-003", Predecessor: "UZ-V-002", Status: "not in force"}},
+			},
+			{
+				name: "after second replacement walks through superseded intermediate",
+				asOf: day(2026, time.October, 1),
+				want: testIDs("UZ-V-003"),
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				testAssertIDs(t, "BindingSet", BindingSet(gChain, cfg, tt.asOf), tt.want)
+				got, pending, err := ResolveWithPending(gChain, cfg, "UZ-V-001", config.EdgeSupersedes, tt.asOf)
+				if err != nil {
+					t.Fatalf("ResolveWithPending: %v", err)
+				}
+				testAssertIDs(t, "ResolveWithPending", got, tt.want)
+				if !slices.Equal(pending, tt.wantPending) {
+					t.Fatalf("pending = %+v, want %+v", pending, tt.wantPending)
+				}
+			})
+		}
+	})
+
+	t.Run("out-of-force expired successor is reported as pending", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.Period = &config.PeriodSpec{From: "date", Until: "expires"}
+
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2025-01-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2025-06-01", "expires": "2026-01-01"}),
+			},
+			[]model.Edge{testEdge("0002", "0001", config.EdgeSupersedes)},
+			nil,
+		)
+
+		asOf := day(2026, time.June, 1)
+		if got := BindingSet(g, cfg, asOf); len(got) != 0 {
+			t.Fatalf("BindingSet = %v, want empty", got)
+		}
+		got, pending, err := ResolveWithPending(g, cfg, "0001", config.EdgeSupersedes, asOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending: %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending", got, testIDs("0001"))
+		wantPending := []PendingSuccessor{{ID: "0002", Predecessor: "0001", Status: "not in force"}}
+		if !slices.Equal(pending, wantPending) {
+			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
+		}
+	})
+
+	t.Run("binding document does not step past proposed successor to deeper accepted node", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		g := testGraph(
+			[]*model.Node{
+				testNode("0001", config.StatusAccepted),
+				testNode("0002", config.StatusProposed),
+				testNode("0003", config.StatusAccepted),
+			},
+			[]model.Edge{
+				testEdge("0002", "0001", config.EdgeSupersedes),
+				testEdge("0003", "0002", config.EdgeSupersedes),
+			},
+			nil,
+		)
+
+		testAssertIDs(t, "BindingSet", BindingSet(g, cfg, testAsOf), testIDs("0001", "0003"))
+		got, pending, err := ResolveWithPending(g, cfg, "0001", config.EdgeSupersedes, testAsOf)
+		if err != nil {
+			t.Fatalf("ResolveWithPending: %v", err)
+		}
+		testAssertIDs(t, "ResolveWithPending", got, testIDs("0001"))
+		wantPending := []PendingSuccessor{{ID: "0002", Predecessor: "0001", Status: config.StatusProposed}}
 		if !slices.Equal(pending, wantPending) {
 			t.Fatalf("pending = %+v, want %+v", pending, wantPending)
 		}

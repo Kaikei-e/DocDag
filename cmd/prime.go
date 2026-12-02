@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	flagIfPresent = "if-present"
-	flagHint      = "hint"
+	flagIfPresent   = "if-present"
+	flagHint        = "hint"
+	flagHintCommand = "hint-command"
 )
 
 func newPrimeCmd() *cobra.Command {
@@ -30,17 +31,20 @@ func newPrimeCmd() *cobra.Command {
 		Long: "Print a compact brief describing the corpus health, layout, schema, and tailored\n" +
 			"docdag commands so coding agents query the graph directly instead of scanning\n" +
 			"directories. With --if-present, exit 0 silently when no corpus is discovered.\n" +
-			"With --hint <path>, inspect configuration only (without parsing documents) and\n" +
-			"print a short command tip when <path> or a glob touches a managed directory.",
+			"With --hint <path> or --hint-command <shell-cmd>, inspect configuration only\n" +
+			"(without parsing documents) and print a short command tip when the target path,\n" +
+			"glob, or shell read/search command touches a managed directory.",
 		Example: "  docdag prime\n" +
 			"  docdag prime --if-present\n" +
 			"  docdag prime --format json\n" +
-			"  docdag prime --if-present --hint docs/adr/0001.md",
+			"  docdag prime --if-present --hint docs/adr/0001.md\n" +
+			"  docdag prime --if-present --hint-command \"grep budget docs/adr/0001.md\"",
 		Args: cobra.NoArgs,
 		RunE: runPrime,
 	}
 	cmd.Flags().Bool(flagIfPresent, false, "exit 0 silently when no document corpus is discovered")
 	cmd.Flags().String(flagHint, "", "print a short docdag command tip if this path or glob touches a managed directory, without parsing documents")
+	cmd.Flags().String(flagHintCommand, "", "print a short docdag command tip if this shell command reads or scans a managed document or directory, without parsing documents")
 	addAsOfFlag(cmd, "the day HEAD was committed on")
 	addAtFlag(cmd)
 	return cmd
@@ -55,12 +59,24 @@ func runPrime(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return usageErr("%v", err)
 	}
-	hint, err := cmd.Flags().GetString(flagHint)
-	if err != nil {
-		return usageErr("%v", err)
+	hintChanged := cmd.Flags().Changed(flagHint)
+	hintCmdChanged := cmd.Flags().Changed(flagHintCommand)
+	if hintChanged && hintCmdChanged {
+		return usageErr("--%s and --%s cannot be used together", flagHint, flagHintCommand)
 	}
-	if cmd.Flags().Changed(flagHint) {
+	if hintChanged {
+		hint, err := cmd.Flags().GetString(flagHint)
+		if err != nil {
+			return usageErr("%v", err)
+		}
 		return runPrimeHint(cmd, format, ifPresent, hint)
+	}
+	if hintCmdChanged {
+		hintCmd, err := cmd.Flags().GetString(flagHintCommand)
+		if err != nil {
+			return usageErr("%v", err)
+		}
+		return runPrimeHintCommand(cmd, format, ifPresent, hintCmd)
 	}
 
 	asOf, err := asOfCommitted(cmd)
@@ -154,6 +170,10 @@ func runPrimeHint(cmd *cobra.Command, format string, ifPresent bool, hint string
 }
 
 func matchHint(hint string, cfg config.Config, root, normConfigDir string) (render.PrimeHint, bool) {
+	return matchHintFrom(hint, cfg, root, root, normConfigDir)
+}
+
+func matchHintFrom(hint string, cfg config.Config, root, workDir, normConfigDir string) (render.PrimeHint, bool) {
 	if strings.TrimSpace(hint) == "" {
 		return render.PrimeHint{}, false
 	}
@@ -167,12 +187,28 @@ func matchHint(hint string, cfg config.Config, root, normConfigDir string) (rend
 	}
 	normRoot := normalizeDir(root)
 
+	resolvePath := func(p string) (string, error) {
+		if filepath.IsAbs(p) {
+			return filepath.Clean(p), nil
+		}
+		if workDir != "" {
+			return filepath.Abs(filepath.Join(workDir, p))
+		}
+		return filepath.Abs(p)
+	}
+
 	if strings.ContainsAny(hint, "*?[") {
 		staticDir, ok := globStaticDir(hint)
 		if !ok {
-			return render.PrimeHint{}, false
+			// When a bare glob such as "*.md" is evaluated inside a narrowed
+			// working directory (e.g. `cd docs/ADR && head *.md`), check the
+			// working directory itself.
+			if workDir == "" || normalizeDir(workDir) == normRoot {
+				return render.PrimeHint{}, false
+			}
+			staticDir = workDir
 		}
-		absDir, err := filepath.Abs(staticDir)
+		absDir, err := resolvePath(staticDir)
 		if err != nil {
 			return render.PrimeHint{}, false
 		}
@@ -184,17 +220,17 @@ func matchHint(hint string, cfg config.Config, root, normConfigDir string) (rend
 		return buildPrimeHint(cfg, "dir", display), true
 	}
 
-	abs, err := filepath.Abs(hint)
+	abs, err := resolvePath(hint)
 	if err != nil {
 		return render.PrimeHint{}, false
 	}
 	isDirHint := strings.HasSuffix(hint, "/") || strings.HasSuffix(hint, "\\")
 	if info, err := os.Stat(abs); err == nil {
 		if !info.IsDir() {
-			return matchHintFile(abs, cfg, root, normRoot, normDirs)
+			return matchHintFile(abs, cfg, root, normRoot)
 		}
 	} else if !isDirHint && filepath.Ext(abs) == ".md" {
-		return matchHintFile(abs, cfg, root, normRoot, normDirs)
+		return matchHintFile(abs, cfg, root, normRoot)
 	}
 
 	dirNorm := normalizeDir(abs)
@@ -205,34 +241,12 @@ func matchHint(hint string, cfg config.Config, root, normConfigDir string) (rend
 	return buildPrimeHint(cfg, "dir", display), true
 }
 
-func matchHintFile(abs string, cfg config.Config, root, normRoot string, normDirs []string) (render.PrimeHint, bool) {
-	if filepath.Ext(abs) != ".md" {
-		return render.PrimeHint{}, false
-	}
-	if isExemptHintFile(filepath.Base(abs), cfg) {
-		return render.PrimeHint{}, false
-	}
-	if !slices.Contains(normDirs, normalizeDir(filepath.Dir(abs))) {
+func matchHintFile(abs string, cfg config.Config, root, normRoot string) (render.PrimeHint, bool) {
+	if !isManagedMarkdown(abs, cfg) {
 		return render.PrimeHint{}, false
 	}
 	display := localizedHintPath(root, normRoot, abs, normalizeDir(abs))
 	return buildPrimeHint(cfg, "file", display), true
-}
-
-func isExemptHintFile(name string, cfg config.Config) bool {
-	if strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
-		return true
-	}
-	if strings.EqualFold(name, "README.md") || strings.EqualFold(name, "index.md") || strings.EqualFold(name, "template.md") {
-		return true
-	}
-	if cfg.Template != "" {
-		tplBase := filepath.Base(cfg.Template)
-		if tplBase != "." && tplBase != string(filepath.Separator) && strings.EqualFold(name, tplBase) {
-			return true
-		}
-	}
-	return false
 }
 
 // globStaticDir returns the non-root static directory prefix before the first
@@ -306,6 +320,7 @@ func buildPrimeHint(cfg config.Config, kind, displayPath string) render.PrimeHin
 	hasModality := slices.Contains(cfg.DeclaredFields(), config.FieldModality)
 	fields := activeDeclaredFields(cfg)
 	whereField := exampleWhereField(fields)
+	sectionArg := formatSectionArg(exampleSectionName(cfg))
 
 	bindingFields := "id,title,status"
 	if hasModality {
@@ -320,21 +335,22 @@ func buildPrimeHint(cfg config.Config, kind, displayPath string) render.PrimeHin
 			prefix = fmt.Sprintf("Managed DocDag document (%s)", displayPath)
 		}
 		if hasSupersedes {
-			hint = fmt.Sprintf("%s: run 'docdag context %s' for its supersession status, typed-edge neighbors, and excerpt in one call (or 'docdag query --binding --fields %s' to list active records).",
-				prefix, contextRef, bindingFields)
+			hint = fmt.Sprintf("%s: run 'docdag context %s' (or '--section %s' for a full section including tables) for supersession status, typed-edge neighbors, and excerpt, or 'docdag query --binding --fields %s' to list active records.",
+				prefix, contextRef, sectionArg, bindingFields)
 		} else {
-			hint = fmt.Sprintf("%s: run 'docdag context %s' for its typed-edge neighbors and excerpt in one call (or 'docdag query %s --fields id,title,status' to list related records).",
-				prefix, contextRef, contextRef)
+			hint = fmt.Sprintf("%s: run 'docdag context %s' (or '--section %s' for a full section including tables) for typed-edge neighbors and excerpt, or 'docdag query %s --fields id,title,status' to list related records.",
+				prefix, contextRef, sectionArg, contextRef)
 		}
 		if whereField != "" {
 			hint += fmt.Sprintf("\nFilter by declared fields with --where %s=contains:<val>.", whereField)
 		}
 	} else {
 		if hasSupersedes {
-			hint = fmt.Sprintf("Managed DocDag directory: prefer 'docdag query --binding --fields %s' (active records) or 'docdag context <ref>' (summary + neighbors) over scanning files directly.",
-				bindingFields)
+			hint = fmt.Sprintf("Managed DocDag directory: prefer 'docdag query --binding --fields %s' (active records) or 'docdag context <ref> [--section %s]' over scanning files directly.",
+				bindingFields, sectionArg)
 		} else {
-			hint = "Managed DocDag directory: prefer 'docdag context <ref>' (summary + neighbors) or 'docdag query <ref> --fields id,title,status' over scanning files directly."
+			hint = fmt.Sprintf("Managed DocDag directory: prefer 'docdag context <ref> [--section %s]' or 'docdag query <ref> --fields id,title,status' over scanning files directly.",
+				sectionArg)
 		}
 		if whereField != "" {
 			hint += fmt.Sprintf(" Filter by declared fields with --where %s=contains:<val>.", whereField)
@@ -506,9 +522,60 @@ func primeValidationSummary(summary model.Summary, asOf string) string {
 	return line
 }
 
+func exampleSectionName(cfg config.Config) string {
+	required := primeRequiredSections(cfg)
+	var fallback string
+	for i := len(required) - 1; i >= 0; i-- {
+		alt := firstSectionAlternative(required[i])
+		if alt == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = alt
+		}
+		if !isDefaultDecisionHeading(alt) {
+			return alt
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	if cfg.Multikind() {
+		return "<heading>"
+	}
+	return "Consequences"
+}
+
+func firstSectionAlternative(spec string) string {
+	for _, part := range strings.Split(spec, "|") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func isDefaultDecisionHeading(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "decision", "decision outcome", "決定", "結論", "summary", "概要":
+		return true
+	}
+	return false
+}
+
+func formatSectionArg(name string) string {
+	if strings.ContainsAny(name, " \t") {
+		return fmt.Sprintf("%q", name)
+	}
+	return name
+}
+
 func buildPrimeCommands(cfg config.Config, fields []string, hasSupersedes, hasModality bool) []render.PrimeCommand {
+	sectionArg := formatSectionArg(exampleSectionName(cfg))
 	cmds := []render.PrimeCommand{
 		{Intent: "context", Command: "docdag context <ref>"},
+		{Intent: "section", Command: "docdag context <ref> --section " + sectionArg},
 	}
 	if hasSupersedes {
 		bindingFields := "id,title,status"

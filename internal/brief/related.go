@@ -52,7 +52,7 @@ func relatedEntries(g *model.Graph, cfg config.Config, opts Options, taken, bind
 				continue
 			}
 			taken[neighbor] = true
-			e, err := entry(g, opts.Section, neighbor)
+			e, err := entry(g, opts.Section, false, neighbor)
 			if err != nil {
 				return nil, err
 			}

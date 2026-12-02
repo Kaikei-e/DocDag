@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/Kaikei-e/DocDag/config"
 	"github.com/Kaikei-e/DocDag/internal/render"
 	"github.com/Kaikei-e/DocDag/model"
 )
@@ -630,4 +632,102 @@ func TestQueryWhereFilters(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestQueryEnvelope(t *testing.T) {
+	dir := gitRepo(t, map[string]string{
+		"docs/adr/0001-first.md":  "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+		"docs/adr/0002-second.md": "---\ntitle: Second\nstatus: accepted\ndepends-on:\n  - 0001\ndate: 2025-02-01\n---\n\n# Second\n",
+	})
+	t.Chdir(dir)
+
+	t.Run("binding default is bare array and envelope wraps exact elements", func(t *testing.T) {
+		bare := run(t, "query", "--binding", "--format", "json", "--as-of", "2026-12-02")
+		assertExit(t, bare, 0)
+		if !strings.HasPrefix(strings.TrimSpace(bare.stdout), "[") {
+			t.Fatalf("default json = %s, want bare JSON array", bare.stdout)
+		}
+
+		wrapped := run(t, "query", "--binding", "--format", "json", "--envelope", "--as-of", "2026-12-02", "--at", "HEAD")
+		assertExit(t, wrapped, 0)
+		env := decodeJSON[render.RecordsEnvelope](t, wrapped.stdout)
+		if env.SchemaVersion != render.RecordsSchemaVersion {
+			t.Errorf("schema_version = %d, want %d", env.SchemaVersion, render.RecordsSchemaVersion)
+		}
+		if env.PresetVersion != config.ADRPresetVersion || env.AsOf != "2026-12-02" || env.At != "HEAD" {
+			t.Errorf("header = %+v", env)
+		}
+		var raw struct {
+			Results json.RawMessage `json:"results"`
+		}
+		if err := json.Unmarshal([]byte(wrapped.stdout), &raw); err != nil {
+			t.Fatalf("decode raw results: %v", err)
+		}
+		bareRecs := decodeJSON[[]render.Record](t, bare.stdout)
+		envRecs := decodeJSON[[]render.Record](t, string(raw.Results))
+		if !reflect.DeepEqual(envRecs, bareRecs) {
+			t.Errorf("envelope results = %+v, want %+v", envRecs, bareRecs)
+		}
+	})
+
+	t.Run("walk mode envelope carries empty results array", func(t *testing.T) {
+		wrapped := run(t, "query", "0001", "--descendants", "--format", "json", "--envelope", "--as-of", "2026-12-02")
+		assertExit(t, wrapped, 0)
+		if !strings.Contains(wrapped.stdout, `"results": []`) {
+			t.Errorf("envelope = %s, want empty results array", wrapped.stdout)
+		}
+	})
+
+	t.Run("envelope without format json exits 2", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"query", "--binding", "--envelope"},
+			{"query", "--binding", "--format", "text", "--envelope"},
+			{"query", "0001", "--envelope"},
+		} {
+			got := run(t, args...)
+			assertExit(t, got, 2)
+			if !strings.Contains(got.stderr, "--envelope requires --format json") {
+				t.Errorf("stderr = %q, want usage message", got.stderr)
+			}
+		}
+	})
+}
+
+func TestQueryBindingOnCustomBindingCorpusWithoutSupersedes(t *testing.T) {
+	cfg := strings.Join([]string{
+		"edges:",
+		"  - name: replaces",
+		"    key: replaces",
+		"    acyclic: true",
+		"    direction: forward",
+		"rules: []",
+		"derived_edges: []",
+		"projections:",
+		"  - name: active",
+		"    when:",
+		"      not_inbound: replaces",
+		"      attr:",
+		"        status:",
+		"          eq: accepted",
+		"binding: active",
+	}, "\n") + "\n"
+
+	dir := writeDocs(t, map[string]string{
+		"docdag.yaml":                  cfg,
+		"docs/adr/0001-old.md":         "---\ntitle: Old\nstatus: accepted\ndate: 2025-01-01\n---\n\n# Old\n",
+		"docs/adr/0002-replacement.md": "---\ntitle: Replacement\nstatus: accepted\nreplaces:\n  - \"0001\"\ndate: 2025-02-01\n---\n\n# Replacement\n",
+		"docs/adr/0003-draft.md":       "---\ntitle: Draft\nstatus: proposed\ndate: 2025-03-01\n---\n\n# Draft\n",
+	})
+	t.Chdir(dir)
+
+	got := run(t, "query", "--binding")
+	assertExit(t, got, 0)
+	assertLines(t, "custom binding", lines(got.stdout), []string{"0002"})
+
+	gotJSON := run(t, "query", "--binding", "--format", "json", "--envelope")
+	assertExit(t, gotJSON, 0)
+	env := decodeJSON[render.RecordsEnvelope](t, gotJSON.stdout)
+	if env.SchemaVersion != render.RecordsSchemaVersion || len(env.Results) != 1 || env.Results[0].ID != "0002" {
+		t.Errorf("envelope = %+v, want [0002]", env)
+	}
 }

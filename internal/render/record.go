@@ -21,21 +21,38 @@ const (
 // carries them.
 var FieldNames = []string{FieldID, FieldTitle, FieldStatus, FieldPath}
 
+// RecordsSchemaVersion is the version of the JSON envelope `docdag query` and
+// `docdag resolve` write when --envelope is requested.
+const RecordsSchemaVersion = 1
+
 // Record is one document in a listing. Reference marks a hit reached through
 // the reference layer rather than a typed edge. Projections carries the
 // configured derived columns ("true"/"false") and Fields carries the declared
 // frontmatter columns (string for a scalar, []string for a list, or nil when
-// unwritten or a mapping). In text listings both hold the requested columns; in
-// JSON listings both carry every configured projection and declared field, and
-// each is omitted when the configuration declares none.
+// unwritten or a mapping). Pending carries non-binding successors blocking full
+// resolution in `docdag resolve`. In text listings Projections and Fields hold
+// the requested columns; in JSON listings both carry every configured
+// projection and declared field, and each is omitted when the configuration
+// declares none.
 type Record struct {
-	ID          model.ID          `json:"id"`
-	Title       string            `json:"title"`
-	Status      string            `json:"status"`
-	Path        string            `json:"path"`
-	Reference   bool              `json:"reference,omitempty"`
-	Projections map[string]string `json:"projections,omitempty"`
-	Fields      map[string]any    `json:"fields,omitempty"`
+	ID          model.ID                 `json:"id"`
+	Title       string                   `json:"title"`
+	Status      string                   `json:"status"`
+	Path        string                   `json:"path"`
+	Reference   bool                     `json:"reference,omitempty"`
+	Projections map[string]string        `json:"projections,omitempty"`
+	Fields      map[string]any           `json:"fields,omitempty"`
+	Pending     []graph.PendingSuccessor `json:"pending,omitempty"`
+}
+
+// RecordsEnvelope wraps a record listing in a versioned JSON object when
+// `docdag query --envelope` or `docdag resolve --envelope` is requested.
+type RecordsEnvelope struct {
+	SchemaVersion int      `json:"schema_version"`
+	PresetVersion int      `json:"preset_version,omitempty"`
+	AsOf          string   `json:"as_of,omitempty"`
+	At            string   `json:"at,omitempty"`
+	Results       []Record `json:"results"`
 }
 
 // noField is what a column stands in with where the document writes nothing: a
@@ -146,6 +163,34 @@ func WithFields(records []Record, names []string, g *model.Graph) []Record {
 	return records
 }
 
+// WithPending attaches non-binding successor notices to the resolved records
+// they block, matching each pending successor to its predecessor record or
+// falling back to every record when none matches by ID.
+func WithPending(records []Record, pending []graph.PendingSuccessor) []Record {
+	if len(records) == 0 || len(pending) == 0 {
+		return records
+	}
+	if len(records) == 1 {
+		records[0].Pending = append(records[0].Pending, pending...)
+		return records
+	}
+	for _, p := range pending {
+		matched := false
+		for i := range records {
+			if p.Predecessor == records[i].ID {
+				records[i].Pending = append(records[i].Pending, p)
+				matched = true
+			}
+		}
+		if !matched {
+			for i := range records {
+				records[i].Pending = append(records[i].Pending, p)
+			}
+		}
+	}
+	return records
+}
+
 // RecordsText writes one record per line, the named fields separated by tabs.
 // With no fields it writes identifiers alone.
 func RecordsText(w io.Writer, records []Record, fields []string) error {
@@ -177,6 +222,24 @@ func RecordsJSON(w io.Writer, records []Record) error {
 		records = []Record{}
 	}
 	if err := writeJSON(w, records); err != nil {
+		return fmt.Errorf("write records: %w", err)
+	}
+	return nil
+}
+
+// RecordsEnvelopeJSON writes records wrapped in a versioned RecordsEnvelope.
+func RecordsEnvelopeJSON(w io.Writer, records []Record, header Header) error {
+	if records == nil {
+		records = []Record{}
+	}
+	env := RecordsEnvelope{
+		SchemaVersion: RecordsSchemaVersion,
+		PresetVersion: header.PresetVersion,
+		AsOf:          header.AsOf,
+		At:            header.At,
+		Results:       records,
+	}
+	if err := writeJSON(w, env); err != nil {
 		return fmt.Errorf("write records: %w", err)
 	}
 	return nil

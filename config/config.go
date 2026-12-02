@@ -704,12 +704,24 @@ func (c Condition) ViaClauses() []ViaClause {
 	return clauses
 }
 
+// Rule lint suppression tokens accepted by RuleLint.Allow.
+const (
+	LintAllowSubsumed = "subsumed"
+	LintAllowShadowed = "shadowed"
+)
+
+// RuleLint configures per-rule lint suppressions.
+type RuleLint struct {
+	Allow []string `yaml:"allow"`
+}
+
 // Rule is one declarative implication evaluated per node.
 type Rule struct {
 	Name     string         `yaml:"name"`
 	Severity model.Severity `yaml:"severity"`
 	When     Condition      `yaml:"when"`
 	Message  string         `yaml:"message"`
+	Lint     *RuleLint      `yaml:"lint,omitempty"`
 }
 
 // A projection reads as a boolean attribute: the string "true" where it holds
@@ -779,6 +791,19 @@ func (p ProjectionSpec) AttrKeys() []string {
 	return slices.Sorted(maps.Keys(keys))
 }
 
+// ExtendSpec overlays named entries onto an inherited preset without replacing
+// whole collections: list entries match by name (replacing in place or
+// appending) and map entries merge by key.
+type ExtendSpec struct {
+	Kinds           map[string]KindSpec       `yaml:"kinds,omitempty"`
+	Fields          map[string]FieldSpec      `yaml:"fields,omitempty"`
+	Edges           []EdgeSpec                `yaml:"edges,omitempty"`
+	Rules           []Rule                    `yaml:"rules,omitempty"`
+	Projections     []ProjectionSpec          `yaml:"projections,omitempty"`
+	PathConstraints []PathConstraint          `yaml:"path_constraints,omitempty"`
+	Structural      map[string]model.Severity `yaml:"structural,omitempty"`
+}
+
 // Config is the effective configuration. A preset is nothing more than a
 // built-in Config value, so every field is expressible in docdag.yaml.
 type Config struct {
@@ -788,7 +813,10 @@ type Config struct {
 	// revision its documents were checked under.
 	PresetVersion int    `yaml:"preset_version,omitempty"`
 	Dir           string `yaml:"dir,omitempty"`
-	IDWidth       int    `yaml:"id_width,omitempty"`
+	// ID declares the anchored RE2 identifier pattern for a single-kind corpus,
+	// using the same syntax as kinds.<k>.id.
+	ID      string `yaml:"id,omitempty"`
+	IDWidth int    `yaml:"id_width,omitempty"`
 	// Kinds declares the document kinds of a multi-kind corpus, keyed by kind
 	// name. A configuration that declares none is single-kind: Dir, IDWidth and
 	// StatusValues describe that one kind, exactly as they always have.
@@ -818,14 +846,23 @@ type Config struct {
 	PathConstraints []PathConstraint `yaml:"path_constraints,omitempty"`
 	// Binding names the projection that defines the set of documents in force.
 	// It is a preset's answer to "what is current", not a hard-coded one.
-	Binding      string         `yaml:"binding,omitempty"`
-	Template     string         `yaml:"template,omitempty"`
-	Filename     string         `yaml:"filename,omitempty"`
-	References   ReferencesSpec `yaml:"references,omitempty"`
-	AcyclicUnion bool           `yaml:"acyclic_union,omitempty"`
+	Binding       string         `yaml:"binding,omitempty"`
+	Template      string         `yaml:"template,omitempty"`
+	Filename      string         `yaml:"filename,omitempty"`
+	SupersedeNote string         `yaml:"supersede_note,omitempty"`
+	References    ReferencesSpec `yaml:"references,omitempty"`
+	AcyclicUnion  bool           `yaml:"acyclic_union,omitempty"`
 	// Structural raises the severity of a built-in check. Lowering one is a
 	// configuration error: the checks are the contract, not a preference.
 	Structural map[string]model.Severity `yaml:"structural,omitempty"`
+	// Extend overlays named entries onto the inherited preset during Merge.
+	// Written config files round-trip with Extend intact; resolved configs have
+	// it applied and cleared.
+	Extend *ExtendSpec `yaml:"extend,omitempty"`
+
+	// extendErr carries an extend validation failure detected during Merge into
+	// Validate without changing Merge's stable Config return signature.
+	extendErr error
 }
 
 // DefaultFilename is the name template a created document is written under.
@@ -853,6 +890,31 @@ func (c Config) validateFilename() error {
 	}
 	if strings.ContainsAny(c.Filename, `/\`) {
 		return fmt.Errorf("filename %q carries a path separator: %w", c.Filename, model.ErrInvalidConfig)
+	}
+	return nil
+}
+
+func (c Config) validateSupersedeNote() error {
+	if c.SupersedeNote == "" {
+		return nil
+	}
+	s := c.SupersedeNote
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			end := strings.IndexByte(s[i+1:], '}')
+			if end < 0 {
+				return fmt.Errorf("supersede_note %q has an unclosed brace: %w", c.SupersedeNote, model.ErrInvalidConfig)
+			}
+			token := s[i+1 : i+1+end]
+			if token != "id" && token != "date" {
+				return fmt.Errorf("supersede_note %q has unknown placeholder {%s}, only {id} and {date} are allowed: %w",
+					c.SupersedeNote, token, model.ErrInvalidConfig)
+			}
+			i += end + 1
+		case '}':
+			return fmt.Errorf("supersede_note %q has an unmatched closing brace: %w", c.SupersedeNote, model.ErrInvalidConfig)
+		}
 	}
 	return nil
 }
@@ -1205,6 +1267,12 @@ func (c Config) AcyclicEdgeTypes() []model.EdgeType {
 // Validate reports schema problems such as an unknown direction, a rule with an
 // unknown severity or a derived edge pointing at an undeclared edge type.
 func (c Config) Validate() error {
+	if c.extendErr != nil {
+		return c.extendErr
+	}
+	if err := validateExtend(Config{}, c); err != nil {
+		return err
+	}
 	if c.IDWidth < 0 {
 		return fmt.Errorf("id_width %d is negative: %w", c.IDWidth, model.ErrInvalidConfig)
 	}
@@ -1223,10 +1291,16 @@ func (c Config) Validate() error {
 	if err := c.validateProjections(); err != nil {
 		return err
 	}
+	if err := c.validateModalDepth(); err != nil {
+		return err
+	}
 	if err := c.validatePathConstraints(); err != nil {
 		return err
 	}
 	if err := c.validateFilename(); err != nil {
+		return err
+	}
+	if err := c.validateSupersedeNote(); err != nil {
 		return err
 	}
 	if err := c.validateReferences(); err != nil {
@@ -1284,7 +1358,16 @@ func (c Config) validateReferences() error {
 // first, so the directories have to be distinct.
 func (c Config) validateKinds() error {
 	if !c.Multikind() {
+		if c.ID != "" {
+			if _, err := IDPattern(c.ID); err != nil {
+				return fmt.Errorf("id %q: %v: %w", c.ID, err, model.ErrInvalidConfig)
+			}
+		}
 		return c.validatePeriod("configuration", c.Period)
+	}
+	if c.ID != "" {
+		return fmt.Errorf("id %q describes nothing beside kinds, which declare their own id patterns: %w",
+			c.ID, model.ErrInvalidConfig)
 	}
 	// A corpus whose kinds declare their own directories has nothing for a
 	// top-level dir to describe, and one written anyway — in the file or as
@@ -1657,10 +1740,26 @@ func (c Config) validateRules() error {
 			return fmt.Errorf("rule %q: unknown severity %q: %w", rule.Name, rule.Severity, model.ErrInvalidConfig)
 		}
 		subject := fmt.Sprintf("rule %q", rule.Name)
+		if err := validateRuleLint(subject, rule.Lint); err != nil {
+			return err
+		}
 		for _, cond := range rule.When.Conditions() {
 			if err := c.validateCondition(subject, cond); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func validateRuleLint(subject string, lint *RuleLint) error {
+	if lint == nil {
+		return nil
+	}
+	for _, token := range lint.Allow {
+		if token != LintAllowSubsumed && token != LintAllowShadowed {
+			return fmt.Errorf("%s: lint.allow: unknown token %q, want %s or %s: %w",
+				subject, token, LintAllowSubsumed, LintAllowShadowed, model.ErrInvalidConfig)
 		}
 	}
 	return nil
@@ -1761,6 +1860,102 @@ func (c Config) validateProjectionCycles() error {
 		}
 	}
 	return nil
+}
+
+const maxModalDepth = 2
+
+type projectionMetrics struct {
+	depth  int
+	hasVia bool
+}
+
+// validateModalDepth enforces the modal-depth ceiling across projections,
+// rules, and edge target conditions. It assumes validateProjectionCycles has
+// already established that projection dependencies are acyclic.
+func (c Config) validateModalDepth() error {
+	metrics := make(map[string]projectionMetrics, len(c.Projections))
+	var compute func(spec ProjectionSpec) (projectionMetrics, error)
+	compute = func(spec ProjectionSpec) (projectionMetrics, error) {
+		if m, done := metrics[spec.Name]; done {
+			return m, nil
+		}
+		for _, key := range spec.AttrKeys() {
+			dep, ok := c.Projection(key)
+			if !ok {
+				continue
+			}
+			if _, err := compute(dep); err != nil {
+				return projectionMetrics{}, err
+			}
+		}
+		m := conditionsMetrics(spec.Conditions(), metrics)
+		if m.depth > maxModalDepth {
+			return projectionMetrics{}, fmt.Errorf("projection %q: modal depth %d exceeds maximum %d: %w",
+				spec.Name, m.depth, maxModalDepth, model.ErrInvalidConfig)
+		}
+		metrics[spec.Name] = m
+		return m, nil
+	}
+	for _, spec := range c.Projections {
+		if _, err := compute(spec); err != nil {
+			return err
+		}
+	}
+	for _, rule := range c.Rules {
+		m := conditionsMetrics(rule.When.Conditions(), metrics)
+		if m.depth > maxModalDepth {
+			return fmt.Errorf("rule %q: modal depth %d exceeds maximum %d: %w",
+				rule.Name, m.depth, maxModalDepth, model.ErrInvalidConfig)
+		}
+	}
+	for _, spec := range c.Edges {
+		if spec.Target == nil {
+			continue
+		}
+		for _, cond := range spec.Target.Conditions() {
+			for _, key := range slices.Sorted(maps.Keys(cond.Attr)) {
+				m, ok := metrics[key]
+				if !ok {
+					continue
+				}
+				if m.depth > 1 {
+					return fmt.Errorf("edge %q target: reads projection %q with modal depth %d, exceeding maximum 1 inside target: %w",
+						spec.Name, key, m.depth, model.ErrInvalidConfig)
+				}
+				if m.hasVia {
+					return fmt.Errorf("edge %q target: reads projection %q which uses via, reaching a second hop from the target: %w",
+						spec.Name, key, model.ErrInvalidConfig)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func conditionsMetrics(conds []Condition, metrics map[string]projectionMetrics) projectionMetrics {
+	var out projectionMetrics
+	for _, cond := range conds {
+		for key := range cond.Attr {
+			if m, ok := metrics[key]; ok {
+				out.depth = max(out.depth, m.depth)
+				out.hasVia = out.hasVia || m.hasVia
+			}
+		}
+		if len(cond.EdgeClauses()) > 0 {
+			out.depth = max(out.depth, 1)
+		}
+		for _, clause := range cond.ViaClauses() {
+			out.hasVia = true
+			viaMax := 0
+			for key := range clause.Attr {
+				if m, ok := metrics[key]; ok {
+					viaMax = max(viaMax, m.depth)
+				}
+			}
+			out.depth = max(out.depth, 1+viaMax)
+		}
+	}
+	return out
 }
 
 func (c Config) validateCondition(subject string, cond Condition) error {
