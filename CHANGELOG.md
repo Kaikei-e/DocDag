@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-02
+
+v0.9.0 closes the gaps a strategy review of DocDag found up to its second chapter. `--at <rev>`
+now evaluates the revision's own snapshot instead of mixing in working-tree bodies, configuration
+and dates; presets can be extended entry by entry; `docdag new` writes every declared edge; every
+JSON output is versioned; hook logic moves from shell and `jq` into `docdag hook`; and `docdag lint`
+is checked against a Lean 4 reference model whose proofs show its contradiction reports are sound.
+ADRs 0011–0020 record the decisions. Three behaviours change (see **Changed**): `resolve` follows
+the configured binding definition, `--at` uses the revision's configuration and committer date, and
+`docdag new` leaves predecessors alone when the new record opens non-binding. The release binary
+gains no new dependencies; the Lean project under `formal/` is used only by tests and CI.
+
 ### Added
 
 - **Full-section extraction for `docdag context --section <heading>` (ADR 0011):** When `--section`
@@ -764,6 +776,7 @@ unless the flag is given.
 
 First release. See the [GitHub release](https://github.com/Kaikei-e/DocDag/releases/tag/v0.1.0).
 
+[0.9.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.9.0
 [0.8.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.8.0
 [0.7.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.7.0
 [0.6.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.6.0
