@@ -124,6 +124,8 @@ type Node struct {
 	Attrs    map[string]any `json:"-"`
 	Line     int            `json:"-"`
 	KeyLines map[string]int `json:"-"`
+	Body     string         `json:"-"`
+	BodyLine int            `json:"-"`
 	// BodyRefs holds the resolved document targets referenced in the body alone,
 	// recorded at graph build time regardless of references.scan and references.dangling.
 	BodyRefs map[ID]bool `json:"-"`
@@ -298,6 +300,8 @@ type Graph struct {
 	RefEdges    []Edge
 	Retractions []Retraction
 	Findings    []Finding
+	SourceRoot  string            `json:"-"`
+	SourceDirs  map[string]string `json:"-"`
 }
 
 // NewGraph returns an empty graph ready for population.

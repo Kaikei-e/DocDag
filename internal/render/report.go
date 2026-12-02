@@ -289,11 +289,20 @@ func rdjsonSeverity(s model.Severity) string {
 	return "ERROR"
 }
 
+// CreatedSchemaVersion is the version of the JSON payload `docdag new` writes.
+const CreatedSchemaVersion = 1
+
+// Created is the JSON shape of `docdag new`.
+type Created struct {
+	SchemaVersion int    `json:"schema_version"`
+	Path          string `json:"path"`
+}
+
 // CreatedPath writes the path of a created document, as a bare line or as the
 // JSON object every command answers with under --format json.
 func CreatedPath(w io.Writer, path string, asJSON bool) error {
 	if asJSON {
-		if err := writeJSON(w, map[string]string{"path": path}); err != nil {
+		if err := writeJSON(w, Created{SchemaVersion: CreatedSchemaVersion, Path: path}); err != nil {
 			return fmt.Errorf("write created path: %w", err)
 		}
 		return nil
@@ -390,18 +399,31 @@ func StatsText(w io.Writer, s graph.Statistics, asOf string) error {
 	return nil
 }
 
+// StatsSchemaVersion is the version of the JSON report `docdag stats` writes.
+const StatsSchemaVersion = 1
+
 // StatsReport is the JSON shape of `docdag stats`: the counts, headed by the
-// day and the revision they are about. The statistics are embedded rather than
-// nested, so the fields a consumer already reads stay where they were.
+// schema version, preset revision, day and revision they are about. The
+// statistics are embedded rather than nested, so the fields a consumer already
+// reads stay where they were.
 type StatsReport struct {
-	AsOf string `json:"as_of,omitempty"`
-	At   string `json:"at,omitempty"`
+	SchemaVersion int    `json:"schema_version"`
+	PresetVersion int    `json:"preset_version,omitempty"`
+	AsOf          string `json:"as_of,omitempty"`
+	At            string `json:"at,omitempty"`
 	graph.Statistics
 }
 
 // StatsJSON writes the corpus statistics as JSON.
 func StatsJSON(w io.Writer, s graph.Statistics, header Header) error {
-	if err := writeJSON(w, StatsReport{AsOf: header.AsOf, At: header.At, Statistics: s}); err != nil {
+	report := StatsReport{
+		SchemaVersion: StatsSchemaVersion,
+		PresetVersion: header.PresetVersion,
+		AsOf:          header.AsOf,
+		At:            header.At,
+		Statistics:    s,
+	}
+	if err := writeJSON(w, report); err != nil {
 		return fmt.Errorf("write statistics: %w", err)
 	}
 	return nil
@@ -434,19 +456,32 @@ func FieldUsageText(w io.Writer, usage []graph.FieldUsage) error {
 	return nil
 }
 
+// FieldUsageSchemaVersion is the version of the JSON report `docdag stats --fields` writes.
+const FieldUsageSchemaVersion = 1
+
 // FieldUsageReport is the JSON shape of `docdag stats --fields`: an object
-// rather than a bare array, so a later revision can head the rows with
-// something without moving them.
+// rather than a bare array, headed by the schema version and evaluation metadata.
 type FieldUsageReport struct {
-	Fields []graph.FieldUsage `json:"fields"`
+	SchemaVersion int                `json:"schema_version"`
+	PresetVersion int                `json:"preset_version,omitempty"`
+	AsOf          string             `json:"as_of,omitempty"`
+	At            string             `json:"at,omitempty"`
+	Fields        []graph.FieldUsage `json:"fields"`
 }
 
 // FieldUsageJSON writes the per-field usage as JSON.
-func FieldUsageJSON(w io.Writer, usage []graph.FieldUsage) error {
+func FieldUsageJSON(w io.Writer, usage []graph.FieldUsage, header Header) error {
 	if usage == nil {
 		usage = []graph.FieldUsage{}
 	}
-	if err := writeJSON(w, FieldUsageReport{Fields: usage}); err != nil {
+	report := FieldUsageReport{
+		SchemaVersion: FieldUsageSchemaVersion,
+		PresetVersion: header.PresetVersion,
+		AsOf:          header.AsOf,
+		At:            header.At,
+		Fields:        usage,
+	}
+	if err := writeJSON(w, report); err != nil {
 		return fmt.Errorf("write field usage: %w", err)
 	}
 	return nil

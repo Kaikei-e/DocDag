@@ -1,0 +1,10 @@
+name = "docdag_formal"
+version = "0.1.0"
+defaultTargets = ["DocDagFormal", "gen_vectors"]
+
+[[lean_lib]]
+name = "DocDagFormal"
+
+[[lean_exe]]
+name = "gen_vectors"
+root = "GenVectors"

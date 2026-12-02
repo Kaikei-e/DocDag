@@ -197,8 +197,21 @@ func TestFixturePaths(t *testing.T) {
 			t.Fatalf("FixturePaths: %v", err)
 		}
 
-		if !strings.Contains(out.String(), `"paths": []`) {
-			t.Errorf("output = %s, want an empty list rather than null", out.String())
+		want := "{\n  \"schema_version\": 1,\n  \"paths\": []\n}\n"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+
+		out.Reset()
+		if err := FixturePaths(&out, paths, true); err != nil {
+			t.Fatalf("FixturePaths: %v", err)
+		}
+		var report FixtureReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if report.SchemaVersion != FixturePathsSchemaVersion || len(report.Paths) != 2 {
+			t.Errorf("report = %+v, want schema_version=%d and 2 paths", report, FixturePathsSchemaVersion)
 		}
 	})
 }

@@ -488,3 +488,121 @@ func TestDigitRunNormalizerInsideAUnion(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigSingleKindID(t *testing.T) {
+	cfg := ADRPreset()
+	cfg.ID = `^RFC-\d{3}$`
+
+	t.Run("Normalizer and EndpointNormalizer use the declared pattern", func(t *testing.T) {
+		for _, norm := range []IDNormalizer{
+			cfg.Normalizer(),
+			cfg.EndpointNormalizer(nil),
+			cfg.EndpointNormalizer([]string{"ignored"}),
+			cfg.EdgeNormalizer(EdgeSpec{Name: "depends-on", Key: "depends-on", Direction: DirectionForward}),
+		} {
+			if norm.Width() != 0 {
+				t.Errorf("Width = %d, want 0", norm.Width())
+			}
+			for _, ref := range []string{"RFC-001", "  RFC-001  ", "[[RFC-001]]", "[[RFC-001|alias]]"} {
+				got, ok := norm.Normalize(ref)
+				if !ok || got != "RFC-001" {
+					t.Errorf("Normalize(%q) = %q (ok=%v), want RFC-001", ref, got, ok)
+				}
+			}
+			for _, bad := range []string{"0001", "ADR-0001", "see RFC-001", "RFC-001.md", "rfc-001", ""} {
+				if got, ok := norm.Normalize(bad); ok {
+					t.Errorf("Normalize(%q) = %q, want rejection", bad, got)
+				}
+			}
+			if !norm.MatchesFilename("RFC-001.md") {
+				t.Error("MatchesFilename(RFC-001.md) = false, want true")
+			}
+			for _, bad := range []string{"RFC-001-title.md", "0001.md", "README.md", "RFC-001.txt"} {
+				if norm.MatchesFilename(bad) {
+					t.Errorf("MatchesFilename(%q) = true, want false", bad)
+				}
+			}
+		}
+	})
+
+	t.Run("IDShaped honours anchored single-kind pattern", func(t *testing.T) {
+		unanchored := ADRPreset()
+		unanchored.ID = `RFC-\d{3}`
+		for _, c := range []Config{cfg, unanchored} {
+			for _, good := range []string{"RFC-001", "[[RFC-001]]", "[[RFC-001|label]]"} {
+				if !c.IDShaped(good) {
+					t.Errorf("IDShaped(%q) = false, want true", good)
+				}
+			}
+			for _, bad := range []string{"see RFC-001", "0042", "ADR-0042", "RFC-001.md", ""} {
+				if c.IDShaped(bad) {
+					t.Errorf("IDShaped(%q) = true, want false", bad)
+				}
+			}
+		}
+	})
+}
+
+func TestConfigIsDocumentLink(t *testing.T) {
+	t.Run("default single-kind matches package-level IsDocumentLink", func(t *testing.T) {
+		cfg := ADRPreset()
+		samples := []string{
+			"0042-title.md",
+			"000042.md",
+			"./0042-title.md",
+			"../adr/0042-title.md#decision",
+			"0042-title_v2.md",
+			"42-title.md",
+			"1234567-title.md",
+			"README.md",
+			"3days-recap.md",
+			"",
+		}
+		for _, target := range samples {
+			if got, want := cfg.IsDocumentLink(target), IsDocumentLink(target); got != want {
+				t.Errorf("cfg.IsDocumentLink(%q) = %v, want %v", target, got, want)
+			}
+		}
+	})
+
+	t.Run("single-kind with id pattern honours pattern", func(t *testing.T) {
+		cfg := ADRPreset()
+		cfg.ID = `^RFC-\d{3}$`
+		tests := []struct {
+			target string
+			want   bool
+		}{
+			{target: "RFC-001.md", want: true},
+			{target: "./RFC-001.md", want: true},
+			{target: "../rfcs/RFC-001.md", want: true},
+			{target: "RFC-001.md#decision", want: true},
+			{target: "  RFC-001.md#sec  ", want: true},
+			{target: "RFC-001-title.md"},
+			{target: "0042-title.md"},
+			{target: "README.md"},
+			{target: "RFC-001.txt"},
+			{target: "RFC-001"},
+			{target: "#decision"},
+			{target: ""},
+		}
+		for _, tt := range tests {
+			if got := cfg.IsDocumentLink(tt.target); got != tt.want {
+				t.Errorf("IsDocumentLink(%q) = %v, want %v", tt.target, got, tt.want)
+			}
+		}
+	})
+
+	t.Run("multi-kind honours declared kind patterns", func(t *testing.T) {
+		cfg := SpecPreset()
+		for _, good := range []string{"UZ-V-001.md", "../clauses/UZ-V-001.md#context", "dev-0001.md"} {
+			if !cfg.IsDocumentLink(good) {
+				t.Errorf("IsDocumentLink(%q) = false, want true", good)
+			}
+		}
+		for _, bad := range []string{"README.md", "0042-title.md", ""} {
+			if cfg.IsDocumentLink(bad) {
+				t.Errorf("IsDocumentLink(%q) = true, want false", bad)
+			}
+		}
+	})
+}

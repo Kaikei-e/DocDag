@@ -127,6 +127,15 @@ func LintRDJSON(w io.Writer, findings []model.Finding, summary lint.Summary) err
 	return writeRDJSON(w, findings, worst)
 }
 
+// FixturePathsSchemaVersion is the version of the JSON payload `docdag new --fixture` writes.
+const FixturePathsSchemaVersion = 1
+
+// FixtureReport is the JSON shape of `docdag new --fixture`.
+type FixtureReport struct {
+	SchemaVersion int      `json:"schema_version"`
+	Paths         []string `json:"paths"`
+}
+
 // FixturePaths writes the files a generated fixture put on disk, one per line
 // or as the JSON object a machine reads them from. A generation that wrote
 // nothing still answers: the fixture was already there.
@@ -135,7 +144,11 @@ func FixturePaths(w io.Writer, paths []string, asJSON bool) error {
 		if paths == nil {
 			paths = []string{}
 		}
-		if err := writeJSON(w, map[string][]string{"paths": paths}); err != nil {
+		report := FixtureReport{
+			SchemaVersion: FixturePathsSchemaVersion,
+			Paths:         paths,
+		}
+		if err := writeJSON(w, report); err != nil {
 			return fmt.Errorf("write fixture paths: %w", err)
 		}
 		return nil

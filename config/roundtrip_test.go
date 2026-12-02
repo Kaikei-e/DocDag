@@ -263,3 +263,171 @@ func TestConfigYAMLTagsCoverExportedFields(t *testing.T) {
 		t.Fatalf("exported fields without yaml tags: %s", strings.Join(missing, ", "))
 	}
 }
+
+func TestExtendYAMLRoundTrip(t *testing.T) {
+	tests := []struct {
+		name  string
+		file  Config
+		base  Config
+		check func(t *testing.T, resolved Config)
+	}{
+		{
+			name: "adr extend with id, supersede_note and rule lint",
+			base: ADRPreset(),
+			file: Config{
+				Preset:        PresetADR,
+				ID:            `^RFC-\d{3}$`,
+				SupersedeNote: "Superseded by {id} on {date}.",
+				Extend: &ExtendSpec{
+					Edges: []EdgeSpec{{Name: "amends", Key: "amends", Direction: DirectionForward}},
+					Rules: []Rule{{
+						Name:     "custom_rule",
+						Severity: model.SeverityWarn,
+						When:     Condition{Outbound: EdgeCondition{Edge: "amends"}},
+						Message:  "amends another decision",
+						Lint:     &RuleLint{Allow: []string{LintAllowSubsumed, LintAllowShadowed}},
+					}},
+					Projections: []ProjectionSpec{{
+						Name: "amended",
+						When: Condition{Inbound: EdgeCondition{Edge: "amends"}},
+					}},
+					PathConstraints: []PathConstraint{{
+						Name:   "amend_leaf",
+						Path:   []string{"amends", "^supersedes"},
+						Equals: PathEqualsNone,
+					}},
+					Fields: map[string]FieldSpec{
+						"owner": {Type: FieldTypeScalar, Required: true},
+					},
+					Structural: map[string]model.Severity{
+						model.RuleMissingFrontmatter: model.SeverityError,
+					},
+				},
+			},
+			check: func(t *testing.T, resolved Config) {
+				if resolved.Extend != nil {
+					t.Errorf("resolved.Extend = %+v, want nil", resolved.Extend)
+				}
+				if len(resolved.Edges) != 3 || len(resolved.Rules) != 3 || len(resolved.Projections) != 2 || len(resolved.PathConstraints) != 1 {
+					t.Errorf("extend entries not applied: edges=%d rules=%d projections=%d path_constraints=%d",
+						len(resolved.Edges), len(resolved.Rules), len(resolved.Projections), len(resolved.PathConstraints))
+				}
+				if resolved.ID != `^RFC-\d{3}$` || resolved.SupersedeNote != "Superseded by {id} on {date}." {
+					t.Errorf("ID=%q SupersedeNote=%q", resolved.ID, resolved.SupersedeNote)
+				}
+			},
+		},
+		{
+			name: "spec extend with kinds",
+			base: SpecPreset(),
+			file: Config{
+				Preset: PresetSpec,
+				Extend: &ExtendSpec{
+					Kinds: map[string]KindSpec{
+						"note": {Dir: "spec/notes", ID: `^note-\d{3}$`},
+					},
+				},
+			},
+			check: func(t *testing.T, resolved Config) {
+				if resolved.Extend != nil {
+					t.Errorf("resolved.Extend = %+v, want nil", resolved.Extend)
+				}
+				if _, ok := resolved.Kind("note"); !ok {
+					t.Errorf("resolved kinds missing note: %v", resolved.KindNames())
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, err := yaml.Marshal(tt.file)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			second, err := yaml.Marshal(tt.file)
+			if err != nil {
+				t.Fatalf("Marshal again: %v", err)
+			}
+			if string(first) != string(second) {
+				t.Fatalf("Marshal is not deterministic:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+			}
+
+			path := filepath.Join(t.TempDir(), DefaultConfigFile)
+			if err := os.WriteFile(path, first, 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			got, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.file) {
+				t.Fatalf("written file round-trip mismatch\n--- got ---\n%+v\n--- want ---\n%+v", got, tt.file)
+			}
+
+			gotBytes, err := LoadBytes(first, DefaultConfigFile)
+			if err != nil {
+				t.Fatalf("LoadBytes: %v", err)
+			}
+			if !reflect.DeepEqual(gotBytes, tt.file) {
+				t.Fatalf("LoadBytes round-trip mismatch\n--- got ---\n%+v\n--- want ---\n%+v", gotBytes, tt.file)
+			}
+
+			resolved, err := ResolveBytes(first, Options{Root: t.TempDir()})
+			if err != nil {
+				t.Fatalf("ResolveBytes: %v", err)
+			}
+			tt.check(t, resolved)
+
+			// Resolved config also round-trips cleanly with Extend cleared.
+			resYAML, err := yaml.Marshal(resolved)
+			if err != nil {
+				t.Fatalf("Marshal resolved: %v", err)
+			}
+			if strings.Contains(string(resYAML), "extend:") {
+				t.Fatalf("resolved YAML still contains extend:\n%s", resYAML)
+			}
+			reloaded, err := LoadBytes(resYAML, DefaultConfigFile)
+			if err != nil {
+				t.Fatalf("LoadBytes resolved: %v", err)
+			}
+			if err := reloaded.Validate(); err != nil {
+				t.Fatalf("Validate resolved: %v", err)
+			}
+			if !reflect.DeepEqual(reloaded, resolved) {
+				t.Fatalf("resolved round-trip mismatch\n--- got ---\n%+v\n--- want ---\n%+v", reloaded, resolved)
+			}
+		})
+	}
+}
+
+func TestSingleKindIDRuleLintAndSupersedeNoteYAMLRoundTrip(t *testing.T) {
+	cfg := ADRPreset()
+	cfg.ID = `^RFC-\d{3}$`
+	cfg.SupersedeNote = "Superseded by {id} on {date}."
+	cfg.Rules[0].Lint = &RuleLint{Allow: []string{LintAllowSubsumed}}
+	cfg.Rules[1].Lint = &RuleLint{Allow: []string{LintAllowShadowed}}
+
+	first, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	second, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal again: %v", err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("Marshal is not deterministic")
+	}
+
+	got, err := LoadBytes(first, DefaultConfigFile)
+	if err != nil {
+		t.Fatalf("LoadBytes: %v", err)
+	}
+	if err := got.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("round-trip mismatch\n--- got ---\n%+v\n--- want ---\n%+v", got, cfg)
+	}
+}

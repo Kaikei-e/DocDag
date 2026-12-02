@@ -10,14 +10,7 @@ var defaultSectionFallbacks = []string{
 	"概要",
 }
 
-// Section returns the first paragraph under the H2 or H3 that names the wanted
-// section, verbatim. When a deeper child heading immediately follows the
-// matched heading, it returns that child heading's text together with its
-// direct first paragraph when present. It returns an empty string when the
-// document carries no such heading or when the next heading at the same or
-// higher level follows with no content between.
-func Section(body, want string) string {
-	lines := splitBodyLines(body)
+func findSection(lines []string, want string) (at, matchedLevel int) {
 	best, at, matchedLevel := 0, -1, 0
 	fence := ""
 	for i, raw := range lines {
@@ -36,10 +29,67 @@ func Section(body, want string) string {
 		}
 		best, at, matchedLevel = rank, i, level
 	}
+	return at, matchedLevel
+}
+
+// Section returns the first paragraph under the H2 or H3 that names the wanted
+// section, verbatim. When a deeper child heading immediately follows the
+// matched heading, it returns that child heading's text together with its
+// direct first paragraph when present. It returns an empty string when the
+// document carries no such heading or when the next heading at the same or
+// higher level follows with no content between.
+func Section(body, want string) string {
+	lines := splitBodyLines(body)
+	at, matchedLevel := findSection(lines, want)
 	if at < 0 {
 		return ""
 	}
 	return sectionContent(lines[at+1:], matchedLevel)
+}
+
+// FullSection returns the entire content under the H2 or H3 that names the
+// wanted section, verbatim, up to the next heading of the same or higher level
+// (ignoring headings inside fenced code blocks). Paragraphs, tables, lists,
+// child subheadings, and fenced code blocks are preserved; leading and trailing
+// blank lines are trimmed.
+func FullSection(body, want string) string {
+	lines := splitBodyLines(body)
+	at, matchedLevel := findSection(lines, want)
+	if at < 0 {
+		return ""
+	}
+	return fullSectionContent(lines[at+1:], matchedLevel)
+}
+
+func fullSectionContent(lines []string, matchedLevel int) string {
+	end := len(lines)
+	fence := ""
+	for i, raw := range lines {
+		line := strings.TrimRight(raw, " \t")
+		if nextFence, inside := stepFence(line, fence); inside {
+			fence = nextFence
+			continue
+		}
+		if level, _, ok := parseHeading(line); ok && level <= matchedLevel {
+			end = i
+			break
+		}
+	}
+	start := 0
+	for start < end && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	out := make([]string, end-start)
+	for i := start; i < end; i++ {
+		out[i-start] = strings.TrimRight(lines[i], " \t")
+	}
+	return strings.Join(out, "\n")
 }
 
 // DefaultExcerpt returns the default summary excerpt for a document when the

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,6 +114,68 @@ func TestDiffComparesWorkingTreeAgainstBaseRevision(t *testing.T) {
 		}
 		if ls[2] != "binding: 1 -> 1 (0)" {
 			t.Errorf("summary line = %q, want binding: 1 -> 1 (0)", ls[2])
+		}
+	})
+
+	t.Run("reports edge attribute changes across two commits", func(t *testing.T) {
+		cfgYAML := strings.Join([]string{
+			"edges:",
+			"  - name: supersedes",
+			"    key: supersedes",
+			"    acyclic: true",
+			"    direction: forward",
+			"  - name: measures",
+			"    key: measures",
+			"    direction: forward",
+			"    attrs:",
+			"      agreement: { required: true, type: number }",
+			"      model: { required: true, type: string }",
+		}, "\n") + "\n"
+		dir := gitRepoAt(t, "2026-01-01", map[string]string{
+			"docdag.yaml":              cfgYAML,
+			"docs/adr/0001-target.md":  "---\ntitle: Target\nstatus: accepted\ndate: 2026-01-01\n---\n\n# Target\n",
+			"docs/adr/0002-measure.md": "---\ntitle: Measure\nstatus: accepted\nmeasures:\n  - ref: \"0001\"\n    agreement: 0.8\n    model: sonnet\ndate: 2026-01-01\n---\n\n# Measure\n",
+		})
+		t.Chdir(dir)
+
+		if err := os.WriteFile(filepath.Join(dir, "docs/adr/0002-measure.md"),
+			[]byte("---\ntitle: Measure\nstatus: accepted\nmeasures:\n  - ref: \"0001\"\n    agreement: 0.92\n    model: sonnet\ndate: 2026-01-01\n---\n\n# Measure\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, dir, "add", "-A")
+		gitCommit(t, dir, "2026-02-01", "update agreement score")
+
+		textOut := run(t, "diff", "HEAD~1", "--at", "HEAD")
+		assertExit(t, textOut, 0)
+		assertLines(t, "diff text", lines(textOut.stdout), []string{
+			"~ measures 0002 -> 0001: agreement: 0.8 -> 0.92",
+			"binding: 2 -> 2 (0)",
+		})
+
+		ghOut := run(t, "diff", "HEAD~1", "--at", "HEAD", "--format", "github")
+		assertExit(t, ghOut, 0)
+		assertLines(t, "diff github", lines(ghOut.stdout), []string{
+			"::notice file=docs/adr/0002-measure.md,line=4,title=docdag diff::~ measures 0002 -> 0001: agreement: 0.8 -> 0.92",
+			"binding: 2 -> 2 (0)",
+		})
+
+		jsonOut := run(t, "diff", "HEAD~1", "--at", "HEAD", "--format", "json")
+		assertExit(t, jsonOut, 0)
+		var report render.DiffReport
+		if err := json.Unmarshal([]byte(jsonOut.stdout), &report); err != nil {
+			t.Fatalf("unmarshal diff JSON: %v\n%s", err, jsonOut.stdout)
+		}
+		if report.SchemaVersion != render.DiffSchemaVersion {
+			t.Errorf("schema_version = %d, want %d", report.SchemaVersion, render.DiffSchemaVersion)
+		}
+		if len(report.Edges.Added) != 0 || len(report.Edges.Removed) != 0 || len(report.Edges.Changed) != 1 {
+			t.Fatalf("edges = %+v, want 1 changed edge only", report.Edges)
+		}
+		c := report.Edges.Changed[0]
+		wantBefore := map[string]string{"agreement": "0.8", "model": "sonnet"}
+		wantAfter := map[string]string{"agreement": "0.92", "model": "sonnet"}
+		if c.Type != "measures" || c.From != "0002" || c.To != "0001" || !maps.Equal(c.Before, wantBefore) || !maps.Equal(c.After, wantAfter) {
+			t.Errorf("changed[0] = %+v, want measures 0002->0001 %v -> %v", c, wantBefore, wantAfter)
 		}
 	})
 }

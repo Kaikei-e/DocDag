@@ -46,7 +46,7 @@ func newStatsCmd() *cobra.Command {
 				// it answers for a corpus that declares no supersedes edge too.
 				usage := graph.ComputeFieldUsage(g, cfg, documentDates(g, cfg))
 				if format == formatJSON {
-					err = render.FieldUsageJSON(out, usage)
+					err = render.FieldUsageJSON(out, usage, render.Header{PresetVersion: cfg.PresetVersion, At: c.at})
 				} else {
 					err = render.FieldUsageText(out, usage)
 				}
@@ -63,7 +63,11 @@ func newStatsCmd() *cobra.Command {
 			stats := graph.ComputeStats(g, cfg, asOf)
 			switch format {
 			case formatJSON:
-				err = render.StatsJSON(out, stats, render.Header{AsOf: graph.AsOfDay(asOf), At: c.at})
+				err = render.StatsJSON(out, stats, render.Header{
+					PresetVersion: cfg.PresetVersion,
+					AsOf:          graph.AsOfDay(asOf),
+					At:            c.at,
+				})
 			default:
 				err = render.StatsText(out, stats, reportedAsOf(cfg, asOf))
 			}

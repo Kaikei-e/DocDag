@@ -242,3 +242,214 @@ func TestRenderAttrsIsCanonical(t *testing.T) {
 		t.Errorf("renderAttrs = %q, want it to name the operands", first)
 	}
 }
+
+func TestExpandProjectionInlining(t *testing.T) {
+	cfg := testConfig()
+	cfg.Projections = []config.ProjectionSpec{
+		{
+			Name: "enforced",
+			When: config.Condition{Inbound: config.EdgeCondition{Edge: "supersedes"}},
+		},
+		{
+			Name: "chained",
+			When: config.Condition{Attr: map[string]config.AttrCondition{"enforced": testEq("true")}},
+		},
+	}
+
+	t.Run("inlines eq true, eq false, not true, not false", func(t *testing.T) {
+		cases := []struct {
+			name string
+			attr config.AttrCondition
+			want literal
+		}{
+			{name: "eq true", attr: testEq("true"), want: literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}},
+			{name: "eq TRUE", attr: testEq("TRUE"), want: literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}},
+			{name: "eq false", attr: testEq("false"), want: literal{kind: litAbsent, key: "supersedes", inbound: true}},
+			{name: "not true", attr: testNot("true"), want: literal{kind: litAbsent, key: "supersedes", inbound: true}},
+			{name: "not false", attr: testNot("false"), want: literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dnf, complete := testExpand(cfg, testAttr("enforced", tc.attr))
+				if !complete || len(dnf) != 1 || !testHasLiteral(dnf[0], tc.want) {
+					t.Fatalf("dnf = %v (complete %v), want %v", dnf, complete, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("inlines chained projections", func(t *testing.T) {
+		dnf, complete := testExpand(cfg, testAttr("chained", testEq("true")))
+		want := literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}
+		if !complete || len(dnf) != 1 || !testHasLiteral(dnf[0], want) {
+			t.Fatalf("dnf = %v (complete %v), want %v", dnf, complete, want)
+		}
+	})
+
+	t.Run("never inlines into via.Attr", func(t *testing.T) {
+		cond := config.Condition{
+			NotInbound: "supersedes",
+			Via: &config.ViaCondition{
+				Edge: "depends-on",
+				Attr: map[string]config.AttrCondition{"enforced": testEq("true")},
+			},
+		}
+		dnf, complete := testExpand(cfg, cond)
+		if !complete || len(dnf) != 1 {
+			t.Fatalf("dnf = %v (complete %v), want 1 conjunct", dnf, complete)
+		}
+		if testHasLiteral(dnf[0], literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}) {
+			t.Errorf("dnf = %v, must not inline neighbour projection into current node", dnf[0])
+		}
+	})
+
+	t.Run("visiting guard breaks projection cycles", func(t *testing.T) {
+		cyclic := testConfig()
+		cyclic.Projections = []config.ProjectionSpec{
+			{Name: "p1", When: testAttr("p2", testEq("true"))},
+			{Name: "p2", When: testAttr("p1", testEq("true"))},
+		}
+		dnf, complete := testExpand(cyclic, testAttr("p1", testEq("true")))
+		if !complete || len(dnf) != 1 {
+			t.Fatalf("dnf = %v (complete %v), want cycle to terminate cleanly", dnf, complete)
+		}
+	})
+
+	t.Run("inlines projection inside not block with flipped polarity", func(t *testing.T) {
+		notTrue := testAttr("enforced", testEq("true"))
+		dnf, complete := testExpand(cfg, config.Condition{Not: &notTrue})
+		wantAbsent := literal{kind: litAbsent, key: "supersedes", inbound: true}
+		if !complete || len(dnf) != 1 || !testHasLiteral(dnf[0], wantAbsent) {
+			t.Fatalf("not(enforced==true) dnf = %v (complete %v), want %v", dnf, complete, wantAbsent)
+		}
+
+		notFalse := testAttr("enforced", testEq("false"))
+		dnf, complete = testExpand(cfg, config.Condition{Not: &notFalse})
+		wantDegree := literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}
+		if !complete || len(dnf) != 1 || !testHasLiteral(dnf[0], wantDegree) {
+			t.Fatalf("not(enforced==false) dnf = %v (complete %v), want %v", dnf, complete, wantDegree)
+		}
+	})
+
+	t.Run("diamond projection dependency expands both sides", func(t *testing.T) {
+		diamond := testConfig()
+		diamond.Projections = []config.ProjectionSpec{
+			{Name: "leaf", When: config.Condition{Inbound: config.EdgeCondition{Edge: "supersedes"}}},
+			{Name: "left", When: config.Condition{
+				Attr: map[string]config.AttrCondition{"leaf": testEq("true"), config.DefaultStatusField: testEq(config.StatusAccepted)},
+			}},
+			{Name: "right", When: config.Condition{
+				Attr: map[string]config.AttrCondition{"leaf": testEq("true"), config.DefaultStatusField: testEq(config.StatusProposed)},
+			}},
+		}
+		cond := config.Condition{
+			AnyOf: []config.Condition{
+				testAttr("left", testEq("true")),
+				testAttr("right", testEq("true")),
+			},
+		}
+		dnf, complete := testExpand(diamond, cond)
+		wantEdge := literal{kind: litDegree, key: "supersedes", inbound: true, min: 1}
+		if !complete || len(dnf) != 2 {
+			t.Fatalf("dnf = %v (complete %v), want 2 conjuncts", dnf, complete)
+		}
+		for i, c := range dnf {
+			if !testHasLiteral(c, wantEdge) {
+				t.Errorf("conjunct[%d] = %v, want %v from leaf", i, c, wantEdge)
+			}
+		}
+	})
+
+	t.Run("deep projection chain truncates at maxDepth", func(t *testing.T) {
+		deep := testConfig()
+		deep.Projections = []config.ProjectionSpec{
+			{Name: "p0", When: config.Condition{Inbound: config.EdgeCondition{Edge: "supersedes"}}},
+		}
+		for i := 1; i <= maxDepth+2; i++ {
+			deep.Projections = append(deep.Projections, config.ProjectionSpec{
+				Name: "p" + string(rune('a'+i)),
+				When: testAttr(deep.Projections[i-1].Name, testEq("true")),
+			})
+		}
+		top := deep.Projections[len(deep.Projections)-1].Name
+		_, complete := testExpand(deep, testAttr(top, testEq("true")))
+		if complete {
+			t.Error("complete = true, want deep projection chain to truncate at maxDepth")
+		}
+	})
+}
+
+func TestDedupeAndAppendBoundedTruncation(t *testing.T) {
+	t.Run("dedupe keeps distinct subset encodings apart and preserves truncation", func(t *testing.T) {
+		commaItem, _ := attrLiteral("tags", config.AttrCondition{SubsetOf: []string{"a, b"}})
+		twoItems, _ := attrLiteral("tags", config.AttrCondition{SubsetOf: []string{"a", "b"}})
+		got := dedupe([]conjunct{
+			{literals: []literal{commaItem}, branch: "0"},
+			{literals: []literal{twoItems}, branch: "0"},
+			{literals: []literal{commaItem}, branch: "0", truncated: true},
+		})
+		if len(got) != 2 {
+			t.Fatalf("len(dedupe) = %d, want 2 distinct subset conjuncts", len(got))
+		}
+		if !got[0].truncated {
+			t.Error("got[0].truncated = false, want duplicate's truncated flag preserved")
+		}
+	})
+
+	t.Run("appendBounded marks every dropped branch as truncated", func(t *testing.T) {
+		dst := make([]conjunct, maxConjuncts-2)
+		for i := range dst {
+			dst[i] = conjunct{branch: "keep"}
+		}
+		src := []conjunct{
+			{branch: "b0"},
+			{branch: "b1"},
+			{branch: "b0"},
+			{branch: "b1"},
+		}
+		out, complete := appendBounded(dst, src, true)
+		if complete {
+			t.Fatal("complete = true, want false on overflow")
+		}
+		for _, wantBranch := range []string{"b0", "b1"} {
+			found := false
+			for _, c := range out {
+				if c.branch == wantBranch {
+					found = true
+					if !c.truncated {
+						t.Errorf("branch %s: truncated = false, want true when later conjunct was dropped", wantBranch)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("branch %s missing from out", wantBranch)
+			}
+		}
+	})
+}
+
+func TestSubsetEncodingPreservesEmpty(t *testing.T) {
+	empty, ok := attrLiteral("tags", config.AttrCondition{SubsetOf: []string{}})
+	if !ok {
+		t.Fatal("attrLiteral returned false for empty subset_of")
+	}
+	if items := empty.subsetItems(); len(items) != 0 {
+		t.Errorf("subsetItems() = %q, want empty slice with no phantom element", items)
+	}
+
+	singleEmpty, ok := attrLiteral("tags", config.AttrCondition{SubsetOf: []string{""}})
+	if !ok {
+		t.Fatal("attrLiteral returned false for [\"\"] subset_of")
+	}
+	if items := singleEmpty.subsetItems(); !slices.Equal(items, []string{""}) {
+		t.Errorf("subsetItems() = %q, want [\"\"]", items)
+	}
+
+	withComma, ok := attrLiteral("tags", config.AttrCondition{SubsetOf: []string{"a, b", "c"}})
+	if !ok {
+		t.Fatal("attrLiteral returned false for comma-containing subset_of")
+	}
+	if items := withComma.subsetItems(); !slices.Equal(items, []string{"a, b", "c"}) {
+		t.Errorf("subsetItems() = %q, want [\"a, b\", \"c\"]", items)
+	}
+}

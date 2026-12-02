@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -198,13 +197,13 @@ func immutableFindings(cmd *cobra.Command, cfg config.Config) ([]model.Finding, 
 	if cfg.Multikind() && len(cfg.AppendOnlyKinds()) == 0 {
 		return nil, ioErr(fmt.Errorf("--%s reads only kinds with append_only: true: %w", flagImmutableSince, model.ErrInvalidConfig))
 	}
-	repo, err := vcs.Open(cfg.Dir)
-	if err != nil {
-		return nil, ioErr(fmt.Errorf("--%s: %w", flagImmutableSince, err))
-	}
 	root, err := os.Getwd()
 	if err != nil {
 		return nil, ioErr(fmt.Errorf("working directory: %w", err))
+	}
+	repo, err := vcs.Open(immutableRepoDir(cmd, cfg, root))
+	if err != nil {
+		return nil, ioErr(fmt.Errorf("--%s: %w", flagImmutableSince, err))
 	}
 	findings, err := graph.CheckImmutable(repo, cfg, rev, root)
 	if err != nil {
@@ -213,9 +212,40 @@ func immutableFindings(cmd *cobra.Command, cfg config.Config) ([]model.Finding, 
 	return findings, nil
 }
 
-// touchesManagedDir reports whether any path in paths names a Markdown file
-// directly inside a resolved corpus directory, or a directory containing one,
-// matching parse.Documents' non-recursive .md collection.
+// immutableRepoDir picks the directory to open the git repository from. A
+// multi-kind configuration leaves cfg.Dir empty, so open from an existing
+// append-only kind directory (or the config file's directory when none exist on
+// disk yet).
+func immutableRepoDir(cmd *cobra.Command, cfg config.Config, root string) string {
+	if !cfg.Multikind() {
+		return cfg.Dir
+	}
+	for _, name := range cfg.AppendOnlyKinds() {
+		if dir := cfg.Kinds[name].Dir; dir != "" {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return dir
+			}
+		}
+	}
+	if cfgPath, err := cmd.Flags().GetString(flagConfig); err == nil && cfgPath != "" {
+		if abs, err := filepath.Abs(cfgPath); err == nil {
+			return filepath.Dir(abs)
+		}
+		return filepath.Dir(cfgPath)
+	}
+	for _, name := range cfg.KindNames() {
+		if dir := cfg.Kinds[name].Dir; dir != "" {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return dir
+			}
+		}
+	}
+	return root
+}
+
+// touchesManagedDir reports whether any path in paths names a non-exempt
+// Markdown file directly inside a resolved corpus directory, or a directory
+// containing one, matching parse.Documents' non-recursive .md collection.
 func touchesManagedDir(paths []string, cfg config.Config) bool {
 	dirs := corpusDirs(cfg)
 	if len(dirs) == 0 {
@@ -243,37 +273,9 @@ func touchesManagedDir(paths []string, cfg config.Config) bool {
 			}
 			continue
 		}
-		if filepath.Ext(abs) != ".md" {
-			continue
-		}
-		if slices.Contains(normDirs, normalizeDir(filepath.Dir(abs))) {
+		if isManagedMarkdown(abs, cfg) {
 			return true
 		}
 	}
 	return false
-}
-
-// normalizeDir returns a cleaned, symlink-resolved path for dir, walking up to
-// the nearest existing ancestor when dir itself does not exist on disk yet.
-func normalizeDir(dir string) string {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return filepath.Clean(dir)
-	}
-	cur := abs
-	var tail []string
-	for {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				real = filepath.Join(real, tail[i])
-			}
-			return filepath.Clean(real)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(abs)
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-	}
 }

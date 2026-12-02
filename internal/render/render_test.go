@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -421,7 +422,7 @@ func TestRenderEmptyGraph(t *testing.T) {
 	}{
 		{format: "mermaid", rendered: Mermaid, want: "graph LR\n"},
 		{format: "dot", rendered: DOT, want: "digraph docdag {\n  rankdir=LR;\n}\n"},
-		{format: "json", rendered: NodeLinkJSON, want: "{\n  \"nodes\": [],\n  \"links\": []\n}\n"},
+		{format: "json", rendered: NodeLinkJSON, want: "{\n  \"schema_version\": 1,\n  \"nodes\": [],\n  \"links\": []\n}\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.format, func(t *testing.T) {
@@ -458,4 +459,31 @@ func TestRenderPropagatesWriterErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNodeLinkJSONWithHeader(t *testing.T) {
+	t.Run("carries schema_version, preset_version and at", func(t *testing.T) {
+		var buf bytes.Buffer
+		err := NodeLinkJSONWithHeader(&buf, testEmptyGraph(), Options{}, Header{PresetVersion: 3, At: "main"})
+		if err != nil {
+			t.Fatalf("NodeLinkJSONWithHeader: %v", err)
+		}
+		wantPrefix := "{\n  \"schema_version\": 1,\n  \"preset_version\": 3,\n  \"at\": \"main\",\n  \"nodes\": []"
+		if !strings.HasPrefix(strings.TrimSpace(buf.String()), wantPrefix) {
+			t.Fatalf("json = %s, want prefix %q", buf.String(), wantPrefix)
+		}
+	})
+
+	t.Run("omits empty preset_version and at", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := NodeLinkJSONWithHeader(&buf, testEmptyGraph(), Options{}, Header{}); err != nil {
+			t.Fatalf("NodeLinkJSONWithHeader: %v", err)
+		}
+		got := buf.String()
+		for _, unwanted := range []string{"preset_version", `"at"`} {
+			if strings.Contains(got, unwanted) {
+				t.Errorf("json = %s, want %s omitted", got, unwanted)
+			}
+		}
+	})
 }

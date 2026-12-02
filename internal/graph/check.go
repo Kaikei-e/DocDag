@@ -207,29 +207,47 @@ func derivedFields(cfg config.Config, t model.EdgeType) []string {
 
 // CheckCycles reports one finding per cycle found in an acyclic edge type, and
 // per cycle that only the union of those types closes.
-func CheckCycles(g *model.Graph, cfg config.Config) []model.Finding {
+func CheckCycles(g *model.Graph, cfg config.Config, asOf ...time.Time) []model.Finding {
+	return checkCycles(g, cfg, EvalPeriods(g, cfg, optionalAsOf(asOf)))
+}
+
+func checkCycles(g *model.Graph, cfg config.Config, periods Periods) []model.Finding {
 	findings := []model.Finding{}
 	types := cfg.AcyclicEdgeTypes()
 	for _, t := range types {
-		for _, cycle := range FindCycles(Adjacency(g, t)) {
+		for _, cycle := range FindCycles(weightedAdjacency(g, periods, t)) {
 			findings = append(findings, cycleFinding(g, cfg, cycle,
 				fmt.Sprintf("%s cycle: %s", t, joinIDs(cycle, " -> ")), t))
 		}
 	}
 	if cfg.AcyclicUnion && len(types) > 1 {
-		findings = append(findings, unionCycles(g, cfg, types)...)
+		findings = append(findings, unionCycles(g, cfg, types, periods)...)
 	}
 	SortFindings(findings)
 	return findings
+}
+
+func weightedAdjacency(g *model.Graph, periods Periods, types ...model.EdgeType) map[model.ID][]model.ID {
+	adj := make(map[model.ID][]model.ID, len(g.Nodes))
+	for id := range g.Nodes {
+		adj[id] = nil
+	}
+	for _, e := range g.Edges {
+		if e.Origin == model.OriginReference || !matchesType(e.Type, types) || !carriesWeight(periods, e) {
+			continue
+		}
+		adj[e.From] = append(adj[e.From], e.To)
+	}
+	return sortNeighbors(adj)
 }
 
 // unionCycles reports the cycles that need more than one edge type to close.
 // A cycle inside a single type is already a finding of its own, and it may
 // share a component with one that is not, so each component is searched for a
 // cycle no single type covers rather than for any cycle at all.
-func unionCycles(g *model.Graph, cfg config.Config, types []model.EdgeType) []model.Finding {
-	adj := Adjacency(g, types...)
-	labels, all := edgeLabels(g, types)
+func unionCycles(g *model.Graph, cfg config.Config, types []model.EdgeType, periods Periods) []model.Finding {
+	adj := weightedAdjacency(g, periods, types...)
+	labels, all := edgeLabels(g, types, periods)
 	findings := []model.Finding{}
 	for _, component := range cyclicComponents(adj) {
 		cycle := uncoveredCycle(inducedSubgraph(adj, component), labels, all)
@@ -237,7 +255,7 @@ func unionCycles(g *model.Graph, cfg config.Config, types []model.EdgeType) []mo
 			continue
 		}
 		findings = append(findings, cycleFinding(g, cfg, cycle,
-			fmt.Sprintf("cycle over %s: %s", strings.Join(cycleTypes(g, cycle, types), ", "), joinIDs(cycle, " -> ")), types...))
+			fmt.Sprintf("cycle over %s: %s", strings.Join(cycleTypes(g, cycle, types, periods), ", "), joinIDs(cycle, " -> ")), types...))
 	}
 	return findings
 }
@@ -245,12 +263,15 @@ func unionCycles(g *model.Graph, cfg config.Config, types []model.EdgeType) []mo
 // edgeLabels marks each arc with the edge types that carry it, one bit per
 // type, so asking whether a single type covers a whole cycle is one bitwise
 // intersection.
-func edgeLabels(g *model.Graph, types []model.EdgeType) (labels map[edgeKey]uint, all uint) {
+func edgeLabels(g *model.Graph, types []model.EdgeType, periods Periods) (labels map[edgeKey]uint, all uint) {
 	labels = make(map[edgeKey]uint, len(g.Edges))
 	for i, t := range types {
 		bit := uint(1) << uint(i)
 		all |= bit
 		for _, e := range g.EdgesOfType(t) {
+			if !carriesWeight(periods, e) {
+				continue
+			}
 			labels[edgeKey{from: e.From, to: e.To}] |= bit
 		}
 	}
@@ -259,11 +280,11 @@ func edgeLabels(g *model.Graph, types []model.EdgeType) (labels map[edgeKey]uint
 
 // cycleTypes names the edge types a closed path travels on, in configuration
 // order, so a reader knows which keys to look at.
-func cycleTypes(g *model.Graph, cycle []model.ID, types []model.EdgeType) []string {
+func cycleTypes(g *model.Graph, cycle []model.ID, types []model.EdgeType, periods Periods) []string {
 	used := make(map[model.EdgeType]bool, len(types))
 	for i := 1; i < len(cycle); i++ {
 		for _, e := range g.Edges {
-			if e.From == cycle[i-1] && e.To == cycle[i] && slices.Contains(types, e.Type) {
+			if e.From == cycle[i-1] && e.To == cycle[i] && slices.Contains(types, e.Type) && carriesWeight(periods, e) {
 				used[e.Type] = true
 			}
 		}
@@ -475,16 +496,20 @@ func unshaped(cfg config.Config, refs []string) []string {
 // it would report every document of every other kind, the edge's own targets
 // included. A document of another kind that does hold such an edge is an
 // edge_kind_mismatch, which says the actual mistake.
-func CheckCardinality(g *model.Graph, cfg config.Config) []model.Finding {
+func CheckCardinality(g *model.Graph, cfg config.Config, asOf ...time.Time) []model.Finding {
+	return checkCardinality(g, cfg, EvalPeriods(g, cfg, optionalAsOf(asOf)))
+}
+
+func checkCardinality(g *model.Graph, cfg config.Config, periods Periods) []model.Finding {
 	findings := []model.Finding{}
 	for _, spec := range cfg.Edges {
 		if spec.MaxInbound == 0 && spec.MaxOutbound == 0 && spec.MinOutbound == 0 {
 			continue
 		}
 		t := model.EdgeType(spec.Name)
-		inbound, outbound := degrees(g, t)
+		inbound, outbound := degrees(g, t, periods)
 		for _, id := range g.NodeIDs() {
-			findings = append(findings, cardinality(g, cfg, spec, id, inbound[id], outbound[id])...)
+			findings = append(findings, cardinality(g, cfg, spec, periods, id, inbound[id], outbound[id])...)
 		}
 	}
 	SortFindings(findings)
@@ -500,28 +525,32 @@ func boundedKind(kinds []string, n *model.Node) bool {
 // degrees counts the edges of one type at each known document. An edge with an
 // unknown endpoint is a dangling reference, reported on its own; it still
 // counts at the endpoint that exists.
-func degrees(g *model.Graph, t model.EdgeType) (inbound, outbound map[model.ID]int) {
+func degrees(g *model.Graph, t model.EdgeType, periods Periods) (inbound, outbound map[model.ID]int) {
 	inbound = make(map[model.ID]int, len(g.Nodes))
 	outbound = make(map[model.ID]int, len(g.Nodes))
 	for _, e := range g.EdgesOfType(t) {
+		if !carriesWeight(periods, e) {
+			continue
+		}
 		outbound[e.From]++
 		inbound[e.To]++
 	}
 	return inbound, outbound
 }
 
-func cardinality(g *model.Graph, cfg config.Config, spec config.EdgeSpec, id model.ID, inbound, outbound int) []model.Finding {
+func cardinality(g *model.Graph, cfg config.Config, spec config.EdgeSpec, periods Periods, id model.ID, inbound, outbound int) []model.Finding {
 	t := model.EdgeType(spec.Name)
 	n := g.Nodes[id]
 	source, target := boundedKind(spec.From, n), boundedKind(spec.To, n)
+	inForce := periods.InForce(id)
 	var details []string
 	if target && spec.MaxInbound > 0 && inbound > spec.MaxInbound {
 		details = append(details, fmt.Sprintf("%d inbound %s edges exceed max_inbound %d", inbound, t, spec.MaxInbound))
 	}
-	if source && spec.MaxOutbound > 0 && outbound > spec.MaxOutbound {
+	if inForce && source && spec.MaxOutbound > 0 && outbound > spec.MaxOutbound {
 		details = append(details, fmt.Sprintf("%d outbound %s edges exceed max_outbound %d", outbound, t, spec.MaxOutbound))
 	}
-	if source && outbound < spec.MinOutbound {
+	if inForce && source && outbound < spec.MinOutbound {
 		details = append(details, fmt.Sprintf("%d outbound %s edges fall short of min_outbound %d", outbound, t, spec.MinOutbound))
 	}
 	findings := make([]model.Finding, 0, len(details))
@@ -620,17 +649,21 @@ func CheckStatusVocabulary(g *model.Graph, cfg config.Config) []model.Finding {
 
 // CheckDerived reports derived edges that contradict the structured edges and
 // warns wherever a derived edge stands in for structured frontmatter.
-func CheckDerived(g *model.Graph, cfg config.Config) []model.Finding {
+func CheckDerived(g *model.Graph, cfg config.Config, asOf ...time.Time) []model.Finding {
+	return checkDerived(g, cfg, EvalPeriods(g, cfg, optionalAsOf(asOf)))
+}
+
+func checkDerived(g *model.Graph, cfg config.Config, periods Periods) []model.Finding {
 	findings := []model.Finding{}
 	structured := make(map[edgeKey]bool, len(g.Edges))
 	for _, e := range g.Edges {
-		if e.Origin == model.OriginStructured {
+		if e.Origin == model.OriginStructured && carriesWeight(periods, e) {
 			structured[edgeKey{from: e.From, to: e.To, t: e.Type}] = true
 		}
 	}
 
 	for _, e := range g.Edges {
-		if e.Origin != model.OriginDerived {
+		if e.Origin != model.OriginDerived || !carriesWeight(periods, e) {
 			continue
 		}
 		owner := derivedOwner(cfg, e)
@@ -675,29 +708,37 @@ func derivedOwner(cfg config.Config, e model.Edge) model.ID {
 	return e.From
 }
 
+func optionalAsOf(asOf []time.Time) time.Time {
+	if len(asOf) > 0 {
+		return asOf[0]
+	}
+	return time.Time{}
+}
+
 // Check runs every built-in structural check. These cannot be disabled. asOf is
 // the one day every time-dependent check compares against — the field sunsets,
 // the periods, and everything the periods decide — and the zero time means
 // today.
 func Check(g *model.Graph, cfg config.Config, asOf time.Time) []model.Finding {
+	periods := EvalPeriods(g, cfg, asOf)
 	findings := []model.Finding{}
-	findings = append(findings, CheckCycles(g, cfg)...)
+	findings = append(findings, checkCycles(g, cfg, periods)...)
 	findings = append(findings, CheckDangling(g, cfg)...)
 	findings = append(findings, CheckInverse(g, cfg)...)
-	findings = append(findings, CheckCardinality(g, cfg)...)
+	findings = append(findings, checkCardinality(g, cfg, periods)...)
 	findings = append(findings, CheckEdgeKinds(g, cfg)...)
 	findings = append(findings, CheckTargets(g, cfg, asOf)...)
 	findings = append(findings, CheckPathConstraints(g, cfg)...)
 	findings = append(findings, CheckStatusVocabulary(g, cfg)...)
-	findings = append(findings, CheckDerived(g, cfg)...)
+	findings = append(findings, checkDerived(g, cfg, periods)...)
 	findings = append(findings, CheckFieldValues(g, cfg)...)
 	findings = append(findings, CheckDeprecatedFields(g, cfg, asOf)...)
 	findings = append(findings, CheckPeriods(g, cfg, asOf)...)
 	findings = append(findings, CheckModalityConflicts(g, cfg, asOf)...)
-	findings = append(findings, CheckExceptsStrict(g, cfg)...)
+	findings = append(findings, checkExceptsStrict(g, cfg, periods)...)
 	findings = append(findings, CheckSections(g, cfg)...)
 	findings = append(findings, CheckUnmentionedEdges(g, cfg)...)
-	findings = append(findings, CheckUnmanaged(cfg)...)
+	findings = append(findings, CheckUnmanaged(cfg, g)...)
 	SortFindings(findings)
 	return findings
 }
@@ -746,22 +787,46 @@ func CheckUnmentionedEdges(g *model.Graph, cfg config.Config) []model.Finding {
 
 // CheckUnmanaged reports Markdown files in the documents directory that are
 // not managed documents and not exempt.
-func CheckUnmanaged(cfg config.Config) []model.Finding {
-	if cfg.Multikind() || cfg.Dir == "" {
+func CheckUnmanaged(cfg config.Config, graphs ...*model.Graph) []model.Finding {
+	if cfg.Multikind() {
 		return nil
 	}
-	unmanaged := parse.Unmanaged(cfg.Dir, cfg)
+	var g *model.Graph
+	if len(graphs) > 0 {
+		g = graphs[0]
+	}
+	dir := cfg.Dir
+	if g != nil && len(g.SourceDirs) > 0 {
+		// Override cfg.Dir so snapshot runs scan the checked-out tree, not the working tree.
+		dir = g.SourceDirs[""]
+	}
+	if dir == "" {
+		return nil
+	}
+	unmanaged := parse.Unmanaged(dir, cfg)
 	if len(unmanaged) == 0 {
 		return nil
 	}
 	findings := make([]model.Finding, 0, len(unmanaged))
-	wd, _ := os.Getwd()
+	base := ""
+	if g != nil && g.SourceRoot != "" {
+		base = g.SourceRoot
+	} else {
+		base, _ = os.Getwd()
+	}
 	for _, p := range unmanaged {
 		path := p
-		if wd != "" {
-			path = parse.LocalPath(wd, path)
-		} else {
+		switch {
+		case base == "":
 			path = filepath.ToSlash(path)
+		case g != nil && g.SourceRoot != "" && !filepath.IsAbs(path) && !filepath.IsAbs(base):
+			if rel, err := filepath.Rel(base, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				path = filepath.ToSlash(rel)
+			} else {
+				path = filepath.ToSlash(path)
+			}
+		default:
+			path = parse.LocalPath(base, path)
 		}
 		findings = append(findings, model.Finding{
 			Severity: cfg.Severity(model.RuleUnmanagedFile),

@@ -19,6 +19,7 @@ const (
 	SectionKinds           = "kinds"
 	SectionStatusValues    = "status_values"
 	SectionBinding         = "binding"
+	SectionSections        = "sections"
 )
 
 // PresetPath is the path a finding about a preset-bundled rule is reported at.

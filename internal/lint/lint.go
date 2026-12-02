@@ -42,6 +42,7 @@ const (
 	FindingUnsatisfiableProjection = "unsatisfiable_projection"
 	FindingTautologicalProjection  = "tautological_projection"
 	FindingConditionTooWide        = "condition_too_wide"
+	FindingFieldCaseMismatch       = "field_case_mismatch"
 	FindingPreferTarget            = "prefer_target"
 	FindingNeverFired              = "never_fired"
 	FindingAlwaysFired             = "always_fired"

@@ -325,7 +325,8 @@ date: 2026-01-05
 }
 
 func TestCreateWithEdges(t *testing.T) {
-	const want = `---
+	t.Run("non-binding proposed opening leaves superseded predecessor untouched", func(t *testing.T) {
+		const want = `---
 title: Rotate signing keys weekly
 status: proposed
 date: 2026-01-05
@@ -345,45 +346,104 @@ depends-on:
 
 ## Decision Outcome
 `
+		dir, g, cfg := testCorpus(t)
+		predecessor := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
+		untouched := filepath.Join(dir, "0002-authenticate-with-api-keys.md")
 
-	dir, g, cfg := testCorpus(t)
-	superseded := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
-	untouched := filepath.Join(dir, "0002-authenticate-with-api-keys.md")
+		path, err := testCreate(g, cfg, Request{
+			Title:      "Rotate signing keys weekly",
+			Supersedes: []string{"0001"},
+			DependsOn:  []string{"0002"},
+			Date:       testFixedDate(),
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
 
-	path, err := testCreate(g, cfg, Request{
-		Title:      "Rotate signing keys weekly",
-		Supersedes: []string{"0001"},
-		DependsOn:  []string{"0002"},
-		Date:       testFixedDate(),
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read created document: %v", err)
+		}
+		if string(got) != want {
+			t.Errorf("created document =\n%s\nwant:\n%s", got, want)
+		}
+		keptPred, err := os.ReadFile(predecessor)
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+		if string(keptPred) != corpusFirst {
+			t.Errorf("predecessor was rewritten for a proposed successor:\ngot:\n%s\nwant:\n%s", keptPred, corpusFirst)
+		}
+		keptDep, err := os.ReadFile(untouched)
+		if err != nil {
+			t.Fatalf("read dependency: %v", err)
+		}
+		if string(keptDep) != corpusSecond {
+			t.Errorf("dependency was rewritten:\ngot:\n%s\nwant:\n%s", keptDep, corpusSecond)
+		}
 	})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
 
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read created document: %v", err)
-	}
-	if string(got) != want {
-		t.Errorf("created document =\n%s\nwant:\n%s", got, want)
-	}
+	t.Run("binding opening rewrites only the superseded predecessor", func(t *testing.T) {
+		const want = `---
+title: Rotate signing keys weekly
+status: accepted
+date: 2026-01-05
+supersedes:
+  - "0001"
+depends-on:
+  - "0002"
+---
 
-	rewritten, err := os.ReadFile(superseded)
-	if err != nil {
-		t.Fatalf("read superseded document: %v", err)
-	}
-	wantRewritten := strings.Replace(corpusFirst, "status: accepted\ndate: 2025-01-13\n", "status: superseded\ndate: 2025-01-13\n", 1)
-	if string(rewritten) != wantRewritten {
-		t.Errorf("superseded document changed beyond its status value:\ngot:\n%s\nwant:\n%s", rewritten, wantRewritten)
-	}
+# Rotate signing keys weekly
 
-	kept, err := os.ReadFile(untouched)
-	if err != nil {
-		t.Fatalf("read dependency document: %v", err)
-	}
-	if string(kept) != corpusSecond {
-		t.Errorf("a document that is only depended on was rewritten:\ngot:\n%s\nwant:\n%s", kept, corpusSecond)
-	}
+## Context and Problem Statement
+
+## Decision Drivers
+
+## Considered Options
+
+## Decision Outcome
+`
+		dir, g, cfg := testCorpus(t)
+		cfg.StatusValues = []string{config.StatusAccepted, config.StatusSuperseded}
+		superseded := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
+		untouched := filepath.Join(dir, "0002-authenticate-with-api-keys.md")
+
+		path, err := testCreate(g, cfg, Request{
+			Title:      "Rotate signing keys weekly",
+			Supersedes: []string{"0001"},
+			DependsOn:  []string{"0002"},
+			Date:       testFixedDate(),
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read created document: %v", err)
+		}
+		if string(got) != want {
+			t.Errorf("created document =\n%s\nwant:\n%s", got, want)
+		}
+
+		rewritten, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read superseded document: %v", err)
+		}
+		wantRewritten := strings.Replace(corpusFirst, "status: accepted\ndate: 2025-01-13\n", "status: superseded\ndate: 2025-01-13\n", 1)
+		if string(rewritten) != wantRewritten {
+			t.Errorf("superseded document changed beyond its status value:\ngot:\n%s\nwant:\n%s", rewritten, wantRewritten)
+		}
+
+		kept, err := os.ReadFile(untouched)
+		if err != nil {
+			t.Fatalf("read dependency document: %v", err)
+		}
+		if string(kept) != corpusSecond {
+			t.Errorf("a document that is only depended on was rewritten:\ngot:\n%s\nwant:\n%s", kept, corpusSecond)
+		}
+	})
 }
 
 func TestCreateUnknownSupersedesReference(t *testing.T) {
@@ -453,6 +513,7 @@ func TestCreateWithoutADateUsesToday(t *testing.T) {
 
 func TestCreateLeavesNothingHalfApplied(t *testing.T) {
 	dir, g, cfg := testCorpus(t)
+	cfg.StatusValues = []string{config.StatusAccepted, config.StatusSuperseded}
 	first := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
 	broken := filepath.Join(dir, "0002-authenticate-with-api-keys.md")
 	if err := os.WriteFile(broken, []byte("---\ntitle: Authenticate integrations with API keys\nstatus: accepted\n\nBody.\n"), 0o644); err != nil {
@@ -482,6 +543,7 @@ func TestCreateLeavesNothingHalfApplied(t *testing.T) {
 
 func TestNewPlanComputesEverythingWithoutWriting(t *testing.T) {
 	dir, g, cfg := testCorpus(t)
+	cfg.StatusValues = []string{config.StatusAccepted, config.StatusSuperseded}
 	superseded := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
 
 	plan, err := NewPlan(g, cfg, Request{
@@ -526,6 +588,7 @@ func TestNewPlanComputesEverythingWithoutWriting(t *testing.T) {
 
 func TestPlanApplyWritesWhatWasPlanned(t *testing.T) {
 	dir, g, cfg := testCorpus(t)
+	cfg.StatusValues = []string{config.StatusAccepted, config.StatusSuperseded}
 
 	plan, err := NewPlan(g, cfg, Request{
 		Title:      "Rotate signing keys weekly",
@@ -645,4 +708,164 @@ func TestRewriteStatusRefusesADocumentRatherThanAConfiguration(t *testing.T) {
 			t.Errorf("RewriteStatus(%q) = %v, want a malformed document not to read as a broken configuration", src, err)
 		}
 	}
+}
+
+func TestAppendNote(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		note string
+		want string
+	}{
+		{
+			name: "LF file ending with newline gets a blank line then the note",
+			src:  "---\nstatus: superseded\n---\n\nBody.\n",
+			note: "Superseded by 0003 on 2026-01-05.",
+			want: "---\nstatus: superseded\n---\n\nBody.\n\nSuperseded by 0003 on 2026-01-05.\n",
+		},
+		{
+			name: "CRLF file keeps CRLF throughout",
+			src:  "---\r\nstatus: superseded\r\n---\r\n\r\nBody.\r\n",
+			note: "Superseded by 0003 on 2026-01-05.",
+			want: "---\r\nstatus: superseded\r\n---\r\n\r\nBody.\r\n\r\nSuperseded by 0003 on 2026-01-05.\r\n",
+		},
+		{
+			name: "LF file without trailing newline gets blank line separator",
+			src:  "---\nstatus: superseded\n---\n\nBody.",
+			note: "Superseded by 0003 on 2026-01-05.",
+			want: "---\nstatus: superseded\n---\n\nBody.\n\nSuperseded by 0003 on 2026-01-05.\n",
+		},
+		{
+			name: "CRLF file without trailing newline gets CRLF blank line separator",
+			src:  "---\r\nstatus: superseded\r\n---\r\n\r\nBody.",
+			note: "Superseded by 0003 on 2026-01-05.",
+			want: "---\r\nstatus: superseded\r\n---\r\n\r\nBody.\r\n\r\nSuperseded by 0003 on 2026-01-05.\r\n",
+		},
+		{
+			name: "trailing blank line is not doubled",
+			src:  "---\nstatus: superseded\n---\n\nBody.\n\n",
+			note: "Superseded by 0003 on 2026-01-05.",
+			want: "---\nstatus: superseded\n---\n\nBody.\n\nSuperseded by 0003 on 2026-01-05.\n",
+		},
+		{
+			name: "empty note leaves content untouched",
+			src:  "---\r\nstatus: superseded\r\n---\r\n\r\nBody.\r\n",
+			note: "",
+			want: "---\r\nstatus: superseded\r\n---\r\n\r\nBody.\r\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := []byte(tt.src)
+			before := bytes.Clone(in)
+			got := AppendNote(in, tt.note)
+			if string(got) != tt.want {
+				t.Errorf("AppendNote =\n%q\nwant:\n%q", got, tt.want)
+			}
+			if !bytes.Equal(in, before) {
+				t.Error("AppendNote mutated its input slice")
+			}
+		})
+	}
+}
+
+func TestNewPlanSupersedeNoteAndEdgeSupersedes(t *testing.T) {
+	t.Run("binding --edge supersedes appends rendered note preserving CRLF", func(t *testing.T) {
+		dir := t.TempDir()
+		crlfDoc := "---\r\ntitle: Legacy auth\r\nstatus: accepted\r\ndate: 2025-01-13\r\n---\r\n\r\n# Legacy auth\r\n\r\n## Status\r\n\r\nAccepted\r\n"
+		predPath := filepath.Join(dir, "0001-legacy-auth.md")
+		if err := os.WriteFile(predPath, []byte(crlfDoc), 0o644); err != nil {
+			t.Fatalf("write predecessor: %v", err)
+		}
+		g := &model.Graph{Nodes: map[model.ID]*model.Node{
+			"0001": {ID: "0001", Path: predPath, Status: config.StatusAccepted},
+		}}
+		cfg := config.ADRPreset()
+		cfg.Dir = dir
+		cfg.StatusValues = []string{config.StatusAccepted, config.StatusSuperseded}
+		cfg.SupersedeNote = "> Note: Superseded by [[{id}]] on {date}."
+
+		plan, err := NewPlan(g, cfg, Request{
+			Title:      "Modern auth",
+			Supersedes: []string{"0001"},
+			Edges:      []EdgeRef{{Type: config.EdgeSupersedes.String(), Ref: "0001"}},
+			Date:       testFixedDate(),
+		})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if len(plan.Rewrites) != 1 {
+			t.Fatalf("Rewrites = %d, want 1 (deduplicated)", len(plan.Rewrites))
+		}
+		if _, err := plan.Apply(); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		got, err := os.ReadFile(predPath)
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+		want := "---\r\ntitle: Legacy auth\r\nstatus: superseded\r\ndate: 2025-01-13\r\n---\r\n\r\n# Legacy auth\r\n\r\n## Status\r\n\r\nAccepted\r\n\r\n> Note: Superseded by [[0002]] on 2026-01-05.\r\n"
+		if string(got) != want {
+			t.Errorf("predecessor =\n%q\nwant:\n%q", got, want)
+		}
+	})
+
+	t.Run("non-binding --edge supersedes does not rewrite or append note", func(t *testing.T) {
+		dir, g, cfg := testCorpus(t)
+		cfg.SupersedeNote = "> Superseded by [[{id}]] on {date}."
+		predPath := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
+
+		plan, err := NewPlan(g, cfg, Request{
+			Title: "Modern auth",
+			Edges: []EdgeRef{{Type: config.EdgeSupersedes.String(), Ref: "0001"}},
+			Date:  testFixedDate(),
+		})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if len(plan.Rewrites) != 0 {
+			t.Fatalf("Rewrites = %+v, want none for proposed opening", plan.Rewrites)
+		}
+		if _, err := plan.Apply(); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		got, err := os.ReadFile(predPath)
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+		if string(got) != corpusFirst {
+			t.Errorf("predecessor changed:\ngot:\n%s\nwant:\n%s", got, corpusFirst)
+		}
+	})
+
+	t.Run("custom binding projection determines binding status", func(t *testing.T) {
+		dir, g, cfg := testCorpus(t)
+		cfg.StatusField = "state"
+		cfg.StatusValues = []string{"published", "superseded"}
+		published := "published"
+		cfg.Projections = []config.ProjectionSpec{{
+			Name: "live",
+			When: config.Condition{Attr: map[string]config.AttrCondition{"state": {Eq: &published}}},
+		}}
+		cfg.Binding = "live"
+		predPath := filepath.Join(dir, "0001-authenticate-with-session-cookies.md")
+		if err := os.WriteFile(predPath, []byte("---\ntitle: First\nstate: published\n---\n\nBody.\n"), 0o644); err != nil {
+			t.Fatalf("write predecessor: %v", err)
+		}
+
+		plan, err := NewPlan(g, cfg, Request{
+			Title: "Replacement",
+			Edges: []EdgeRef{{Type: config.EdgeSupersedes.String(), Ref: "0001"}},
+			Date:  testFixedDate(),
+		})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if len(plan.Rewrites) != 1 {
+			t.Fatalf("Rewrites = %+v, want 1 rewrite for custom binding opening", plan.Rewrites)
+		}
+		if !strings.Contains(string(plan.Rewrites[0].Content), "state: superseded\n") {
+			t.Errorf("rewritten content =\n%s\nwant state: superseded", plan.Rewrites[0].Content)
+		}
+	})
 }

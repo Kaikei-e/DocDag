@@ -6,6 +6,120 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Full-section extraction for `docdag context --section <heading>` (ADR 0011):** When `--section`
+  is explicitly passed, `<ref>` receives the full matched H2/H3 section (`FullSection` — multiple
+  paragraphs, Markdown tables, bullet lists, child subheadings, and fenced code blocks up to the
+  next same-or-higher heading) while neighbour entries keep their first paragraph.
+- **Shell-probe guidance and strict opt-in (ADR 0011):** `docdag prime` adds `--section` guidance,
+  shell-avoidance and read-before-linking lines, and `--hint-command <shell-cmd>` (config-only,
+  mutually exclusive with `--hint`, exit `2` on conflict) for shell inspection pipelines (`grep`,
+  `rg`, `sed`, `head`, `awk`, `cat`, `ls`, `find`, `for` loops, `cd`); Claude Code `PreToolUse`
+  now matches `Read|Glob|Grep|Bash` with opt-in `DOCDAG_HOOK_STRICT=1` to deny raw `Bash` reads
+  while keeping `Read`/`Glob`/`Grep` advisory; Antigravity `PostToolUse` now covers `run_command`
+  with per-target deduplication.
+- **Agent playbooks and anti-rationalization gates (ADR 0011):** `skills/docdag/SKILL.md` adds
+  ordered Playbooks (pre-implementation/delegation grounding and mandatory read-before-linking
+  `docdag context <id>` gates) plus a Red Flags table; `rules/AGENTS.md` and `docs/agents.md` add
+  matching guidance and instructions for project-local writer skills.
+- **Partial preset extension via `extend:` (ADR 0013):** Top-level `extend:` block overlays named
+  entries onto `edges`, `rules`, `projections`, `path_constraints` (by `name`) and `fields`,
+  `kinds`, `structural` (by key) without replacing whole preset collections, preserving `extend:`
+  on YAML round-trip and locating entries in `docdag.yaml` under `docdag lint`.
+- **Single-kind `id:` pattern (ADR 0014):** Top-level `id:` declares an anchored Go RE2 pattern
+  for single-kind corpora (sharing syntax and `<id>.md` / frontmatter `id:` identity rules with
+  `kinds.<k>.id`; mutually exclusive with `kinds:` and explicit `id_width:`, exit `3`), requiring
+  `--id` on `docdag new` (exit `2` if omitted).
+- **Generic edges, edge attributes, retractions, and section skeletons in `docdag new` (ADR 0015):**
+  Added repeatable `--edge <type>=<ref>`, `--edge-attr <type>.<key>=<value>` /
+  `<type>@<ref>.<key>=<value>`, and `--retract <from>,<edge>,<to>` with deterministic YAML output
+  order and exit-`2` validation for invalid creation inputs; when no custom `template:` is set and
+  `sections.required` is declared, `new` appends empty required-section headings in declared order.
+- **Optional `supersede_note:` on predecessor rewrites (ADR 0016):** Top-level `supersede_note:`
+  string (supporting `{id}` and `{date}` placeholders; exit `3` on invalid braces or placeholders)
+  is appended after a blank line at the end of a predecessor's body when `docdag new` rewrites its
+  status to `superseded`, preserving LF/CRLF line endings.
+- **Versioned JSON everywhere and `--envelope` on `query`/`resolve` (ADR 0017):** Added
+  `schema_version: 1` (plus `preset_version`, `as_of`, and `at` where evaluated) to `stats`,
+  `stats --fields`, `export --format json`, `new`, `new --fixture`, and `prime --hint` /
+  `--hint-command`; added opt-in `--envelope` on `query --format json` and `resolve --format json`
+  wrapping records in `{"schema_version": 1, ..., "results": [...]}` (exit `2` on non-JSON
+  formats).
+- **In-process `docdag hook` subcommand and thin shims (ADR 0018):** Added `docdag hook claude
+  <session-start|pre-tool-use|post-tool-use>` and `docdag hook agy <session-start|post-tool-use|
+  post-invocation>` reading stdin JSON directly in Go, shrinking `scripts/*.sh` to thin POSIX shims
+  with no `jq` dependency, discovering the nearest `docdag.yaml` up to the enclosing git repository
+  root for nested corpora, and adding per-session/per-target deduplication to Claude `PreToolUse`
+  hints (except strict denials).
+- **Truncation marker and `truncated` flag on `context --section` (ADR 0019):** Explicit
+  `--section` truncation appends `[truncated to fit --budget N; pass --budget 0 for full section]`,
+  sets `"truncated": true` on JSON `brief.Entry`, and adds a `--budget 0` hint to text and
+  Markdown budget footers.
+- **Lean 4 reference model and formal CI workflow (ADR 0020):** Added dependency-free Lean 4
+  soundness proofs (`formal/`), committed deterministic test vectors
+  (`internal/lint/testdata/formal/vectors.json`) replayed by `go test`, and `.github/workflows/formal.yml`
+  (`lean-formal`) running on `formal/**`, `internal/lint/**`, `internal/graph/check.go`, and
+  `model/model.go` changes.
+- **Per-rule lint suppressions and new static lint checks (ADR 0004 / ADR 0001):** Added
+  `rules[].lint.allow` (`subsumed`, `shadowed`), `field_case_mismatch` (`warn`, Layer 1) for
+  case-only `one_of` matches in conditions, `unsatisfiable_condition` checks for invalid
+  `sections.when.status` and disjoint two-step `path_constraints` kinds, and `Config.Validate`
+  enforcement of the depth-2 modal ceiling and `target:` projection restrictions (`depth > 1` or
+  `hasVia`).
+- **Attribute-change diffs, period-aware structural checks, and statusless append-only kinds:**
+  `docdag diff` now reports `edges.changed` (`~ <type> <from> -> <to>: ...` in text/github,
+  `edges.changed` in JSON) for attribute edits on shared typed edges; `CheckCycles`,
+  `CheckCardinality`, `CheckExceptsStrict`, `CheckDerived`, and `leaf_of:` (checking periods on
+  either endpoint) now honour `period:` force; and `validate --immutable-since` treats committed
+  records of statusless `append_only: true` kinds (`conform`, `measure` in `preset: spec`) as
+  closed.
+
+### Changed
+
+- **Behaviour change — `docdag resolve` walks through non-binding intermediaries that lead to a
+  binding successor (ADR 0009):** `resolve` now evaluates the configured `binding:` projection and
+  traverses through non-binding intermediaries (e.g. `superseded`) that lead to a binding
+  successor, while never stepping past a binding record through a non-binding successor and still
+  stopping before non-binding successors that do not lead to a binding one.
+- **Behaviour change — `validate --at <rev>` (and all `--at` commands) evaluates `<rev>`'s own
+  snapshot (ADR 0012):** Without `--config`, `--at <rev>` resolves `<rev>:docdag.yaml` (falling back
+  to working-tree config with a stderr note if absent), reads document bodies and `sections:` /
+  `unmanaged_file` from `<rev>`'s checked-out tree instead of the working tree, and defaults
+  `--as-of` on `validate --at <rev>` and `lint --corpus --at <rev>` to `<rev>`'s committer date
+  rather than `HEAD`'s. (`docdag diff` continues to evaluate both sides under the target config.)
+- **Behaviour change — `docdag new` no longer rewrites predecessors for a non-binding opening
+  status (ADR 0015 / ADR 0009):** `docdag new --supersedes` / `--edge supersedes=...` leaves
+  predecessors untouched (`rewrites: []` under `--dry-run`) when the new document opens non-binding
+  (e.g. `proposed`), rewriting predecessors to `status: superseded` only when opening in a binding
+  status. Invalid creation inputs (`--edge`, `--edge-attr`, `--retract`, missing single-kind
+  `--id`) now exit `2` instead of `3`.
+- **Behaviour change — `docdag context --section` is never dropped and tokens are width-aware (ADR
+  0019):** Explicit `--section` drops neighbour excerpts first and truncates `<ref>` at a line (or
+  rune) boundary rather than dropping it when over `--budget`; token estimation counts narrow runes
+  as `1` width unit and wide/CJK runes as `2` units (`ceil(units / 4)`), reducing `budget.used` on
+  CJK corpora.
+- **Frontmatter status authority and hook shim fallback (ADR 0016 / ADR 0018):** Documented that
+  frontmatter `status:` is the single authoritative status and prose `## Status` sections are never
+  edited by DocDag; hook shims in `scripts/*.sh` now print an upgrade notice and exit `0` when an
+  older `docdag` lacks `hook`.
+
+### Fixed
+
+- **Soundness fixes in `docdag lint` Layer 1 (ADR 0020):** Checked non-`eq` attribute
+  contradictions (`contains` vs `eq`/`subset_of`/`not`, `subset_of` vs `subset_of`, `not:
+  {subset_of: ...}`, and `via` `contains`/`subset_of`/`kind`) regardless of DNF sort order and
+  gated `subset_of` / `contains` contradictions on scalar or guaranteed-non-empty keys (`min_items
+  >= 1`) so empty lists `[]` never trigger false UNSAT errors; skipped `unfirable_rule`,
+  `unsatisfiable_projection`, and truncated-branch `unsatisfiable_condition` when DNF expansion
+  truncates (`maxConjuncts` / `maxDepth`); and used case-folding (`strings.EqualFold`) in literal
+  contradiction matching to align with runtime evaluation.
+- **Context formatting, hook basename matching, `unused_status`, and Markdown reference links
+  (ADR 0011 / ADR 0018):** `render.ContextText` no longer emits trailing spaces on blank lines in
+  indented sections; Claude `PostToolUse` now matches bare relative `"docdag.yaml"` edits by
+  basename; `unused_status` now recognizes `sections.when.status` as a reader; and reference-layer
+  Markdown links to patterned kinds normalize via their filename stem.
+
 ## [0.8.0] - 2026-11-26
 
 v0.8.0 makes coding agents — both Claude Code and Antigravity (`agy`) — actually reach for DocDag

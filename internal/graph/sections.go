@@ -32,16 +32,25 @@ func CheckSections(g *model.Graph, cfg config.Config) []model.Finding {
 				continue
 			}
 		}
-		src, err := os.ReadFile(n.Path)
-		if err != nil {
-			continue
+		var body string
+		var firstBodyLine int
+		if n.BodyLine > 0 {
+			body = n.Body
+			firstBodyLine = n.BodyLine
+		} else {
+			// Synthetic nodes built without parsed bodies fall back to disk.
+			src, err := os.ReadFile(n.Path)
+			if err != nil {
+				continue
+			}
+			_, raw, hasFM := parse.SplitFrontmatter(src)
+			body = string(raw)
+			firstBodyLine = 1
+			if hasFM {
+				firstBodyLine = 1 + bytes.Count(src[:len(src)-len(raw)], []byte("\n"))
+			}
 		}
-		_, body, ok := parse.SplitFrontmatter(src)
-		firstBodyLine := 1
-		if ok {
-			firstBodyLine = 1 + bytes.Count(src[:len(src)-len(body)], []byte("\n"))
-		}
-		headings := parse.Headings(string(body))
+		headings := parse.Headings(body)
 
 		present := make([]bool, len(spec.Required))
 		for _, h := range headings {

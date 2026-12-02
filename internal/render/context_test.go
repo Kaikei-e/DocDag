@@ -48,20 +48,26 @@ func TestContextTextOmitsEmptyGroups(t *testing.T) {
 
 func TestContextReportsASpentBudget(t *testing.T) {
 	tests := []struct {
-		name     string
-		write    func(io.Writer, *brief.Brief) error
-		degraded int
-		want     string
+		name      string
+		write     func(io.Writer, *brief.Brief) error
+		degraded  int
+		truncated bool
+		want      string
 	}{
-		{"text, several entries", ContextText, 2, "budget: 2000 tokens, 40 used, 2 entries without an excerpt\n"},
-		{"text, one entry", ContextText, 1, "budget: 2000 tokens, 40 used, 1 entry without an excerpt\n"},
-		{"markdown, several entries", ContextMarkdown, 2, "Budget: 2000 tokens, 40 used, 2 entries without an excerpt.\n"},
-		{"markdown, one entry", ContextMarkdown, 1, "Budget: 2000 tokens, 40 used, 1 entry without an excerpt.\n"},
+		{"text, several entries", ContextText, 2, false, "budget: 2000 tokens, 40 used, 2 entries without an excerpt; pass --budget 0 for full output\n"},
+		{"text, one entry", ContextText, 1, false, "budget: 2000 tokens, 40 used, 1 entry without an excerpt; pass --budget 0 for full output\n"},
+		{"text, ref truncated only", ContextText, 0, true, "budget: 2000 tokens, 40 used, ref excerpt truncated; pass --budget 0 for full section\n"},
+		{"text, ref truncated and degraded", ContextText, 2, true, "budget: 2000 tokens, 40 used, ref excerpt truncated, 2 entries without an excerpt; pass --budget 0 for full output\n"},
+		{"markdown, several entries", ContextMarkdown, 2, false, "Budget: 2000 tokens, 40 used, 2 entries without an excerpt; pass --budget 0 for full output.\n"},
+		{"markdown, one entry", ContextMarkdown, 1, false, "Budget: 2000 tokens, 40 used, 1 entry without an excerpt; pass --budget 0 for full output.\n"},
+		{"markdown, ref truncated only", ContextMarkdown, 0, true, "Budget: 2000 tokens, 40 used, ref excerpt truncated; pass --budget 0 for full section.\n"},
+		{"markdown, ref truncated and degraded", ContextMarkdown, 2, true, "Budget: 2000 tokens, 40 used, ref excerpt truncated, 2 entries without an excerpt; pass --budget 0 for full output.\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := testBrief()
 			b.Budget.Degraded = tt.degraded
+			b.Ref.Truncated = tt.truncated
 
 			var buf bytes.Buffer
 			if err := tt.write(&buf, b); err != nil {
@@ -72,6 +78,29 @@ func TestContextReportsASpentBudget(t *testing.T) {
 				t.Errorf("context = %q, want it to end with %q", buf.String(), tt.want)
 			}
 		})
+	}
+}
+
+func TestContextJSONCarriesTruncatedOnlyWhenTrue(t *testing.T) {
+	var untrunBuf bytes.Buffer
+	if err := ContextJSON(&untrunBuf, testBrief()); err != nil {
+		t.Fatalf("ContextJSON untrun: %v", err)
+	}
+	if strings.Contains(untrunBuf.String(), `"truncated"`) {
+		t.Errorf("ContextJSON = %q, want truncated omitted when false", untrunBuf.String())
+	}
+
+	tb := testBrief()
+	tb.Ref.Truncated = true
+	var trunBuf bytes.Buffer
+	if err := ContextJSON(&trunBuf, tb); err != nil {
+		t.Fatalf("ContextJSON trun: %v", err)
+	}
+	if !strings.Contains(trunBuf.String(), `"truncated": true`) {
+		t.Errorf("ContextJSON = %q, want truncated: true", trunBuf.String())
+	}
+	if !strings.Contains(trunBuf.String(), `"schema_version": 2`) {
+		t.Errorf("ContextJSON = %q, want schema_version 2 preserved", trunBuf.String())
 	}
 }
 

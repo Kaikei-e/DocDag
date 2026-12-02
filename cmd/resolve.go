@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -10,11 +9,6 @@ import (
 	"github.com/Kaikei-e/DocDag/internal/graph"
 	"github.com/Kaikei-e/DocDag/internal/render"
 )
-
-type resolveRecord struct {
-	render.Record
-	Pending []graph.PendingSuccessor `json:"pending,omitempty"`
-}
 
 func newResolveCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -31,6 +25,10 @@ func newResolveCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := outputFormat(cmd, formatText, formatJSON)
+			if err != nil {
+				return err
+			}
+			envelope, err := envelopeFlag(cmd, format)
 			if err != nil {
 				return err
 			}
@@ -62,35 +60,9 @@ func newResolveCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			base := render.Records(g, ids)
 			if format == formatJSON {
-				records := withAllColumns(g, cfg, base, asOf)
-				resolveRecords := make([]resolveRecord, len(records))
-				for i, r := range records {
-					resolveRecords[i] = resolveRecord{Record: r}
-				}
-				if len(resolveRecords) > 0 && len(pending) > 0 {
-					if len(resolveRecords) == 1 {
-						resolveRecords[0].Pending = pending
-					} else {
-						for _, p := range pending {
-							matched := false
-							for i := range resolveRecords {
-								if p.Predecessor == resolveRecords[i].ID {
-									resolveRecords[i].Pending = append(resolveRecords[i].Pending, p)
-									matched = true
-								}
-							}
-							if !matched {
-								for i := range resolveRecords {
-									resolveRecords[i].Pending = append(resolveRecords[i].Pending, p)
-								}
-							}
-						}
-					}
-				}
-				enc := json.NewEncoder(out)
-				enc.SetIndent("", "  ")
-				enc.SetEscapeHTML(false)
-				err = enc.Encode(resolveRecords)
+				records := render.WithPending(withAllColumns(g, cfg, base, asOf), pending)
+				header := render.Header{PresetVersion: cfg.PresetVersion, AsOf: graph.AsOfDay(asOf), At: c.at}
+				err = writeRecordsJSON(out, records, envelope, header)
 			} else {
 				records := withColumns(g, cfg, base, fields, asOf)
 				err = render.RecordsText(out, records, fields)
@@ -110,5 +82,6 @@ func newResolveCmd() *cobra.Command {
 	addAsOfFlag(cmd, "today")
 	addAtFlag(cmd)
 	addFieldsFlag(cmd)
+	addEnvelopeFlag(cmd)
 	return cmd
 }

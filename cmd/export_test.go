@@ -94,6 +94,9 @@ func TestExportNodeLinkJSON(t *testing.T) {
 			got := run(t, args...)
 			assertExit(t, got, 0)
 			doc := decodeJSON[render.NodeLink](t, got.stdout)
+			if doc.SchemaVersion != render.NodeLinkSchemaVersion {
+				t.Errorf("schema_version = %d, want %d", doc.SchemaVersion, render.NodeLinkSchemaVersion)
+			}
 			if !slices.Equal(nodeIDs(doc), tt.nodes) {
 				t.Errorf("nodes = %v, want %v in ascending order", nodeIDs(doc), tt.nodes)
 			}
@@ -159,6 +162,9 @@ func TestExportConnectedAndEdgeFilters(t *testing.T) {
 			got := run(t, args...)
 			assertExit(t, got, 0)
 			doc := decodeJSON[render.NodeLink](t, got.stdout)
+			if doc.SchemaVersion != render.NodeLinkSchemaVersion {
+				t.Errorf("schema_version = %d, want %d", doc.SchemaVersion, render.NodeLinkSchemaVersion)
+			}
 			if !slices.Equal(nodeIDs(doc), tt.nodes) {
 				t.Errorf("nodes = %v, want %v", nodeIDs(doc), tt.nodes)
 			}
@@ -275,4 +281,34 @@ func TestExportCarriesEdgeAttributes(t *testing.T) {
 	if got, ok := attrs["0007|supersedes|0008"]; !ok || len(got) != 0 {
 		t.Errorf("attrs = %v, %v, want an edge without an attrs member", got, ok)
 	}
+}
+
+func TestExportJSONCarriesSchemaVersionPresetVersionAndAt(t *testing.T) {
+	dir := gitRepo(t, map[string]string{
+		"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+	})
+	t.Chdir(dir)
+
+	t.Run("at and preset_version appear when evaluated", func(t *testing.T) {
+		got := run(t, "export", "--format", "json", "--at", "HEAD")
+		assertExit(t, got, 0)
+		doc := decodeJSON[render.NodeLink](t, got.stdout)
+		if doc.SchemaVersion != render.NodeLinkSchemaVersion {
+			t.Errorf("schema_version = %d, want %d", doc.SchemaVersion, render.NodeLinkSchemaVersion)
+		}
+		if doc.PresetVersion == 0 {
+			t.Errorf("preset_version = 0, want ADR preset version")
+		}
+		if doc.At != "HEAD" {
+			t.Errorf("at = %q, want HEAD", doc.At)
+		}
+	})
+
+	t.Run("at is omitted without --at", func(t *testing.T) {
+		got := run(t, "export", "--format", "json")
+		assertExit(t, got, 0)
+		if strings.Contains(got.stdout, `"at"`) {
+			t.Errorf("export without --at emitted at: %s", got.stdout)
+		}
+	})
 }

@@ -1,6 +1,8 @@
 package graph
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +41,9 @@ func TestBuildNodes(t *testing.T) {
 		}
 		if n.Path != "0001.md" {
 			t.Errorf("path = %q, want 0001.md", n.Path)
+		}
+		if n.Body != docs[0].Body || n.BodyLine != docs[0].BodyLine {
+			t.Errorf("body = (%q, %d), want (%q, %d)", n.Body, n.BodyLine, docs[0].Body, docs[0].BodyLine)
 		}
 	})
 
@@ -890,5 +895,146 @@ func TestUnquotedReferencesResolveAsWritten(t *testing.T) {
 	}
 	if findings := Validate(g, cfg, testAsOf); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none: every reference names the document it was written as", findings)
+	}
+}
+
+func TestCheckUnmanagedSourceSnapshot(t *testing.T) {
+	writeFile := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", path, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	t.Run("walks SourceDirs and reports paths relative to SourceRoot", func(t *testing.T) {
+		workRoot := t.TempDir()
+		workDir := filepath.Join(workRoot, "docs", "adr")
+		writeFile(t, filepath.Join(workDir, "work-stray.md"), "# Work stray\n")
+
+		snapRoot := t.TempDir()
+		snapDir := filepath.Join(snapRoot, "docs", "adr")
+		writeFile(t, filepath.Join(snapDir, "0001-ok.md"), "---\ntitle: Ok\nstatus: accepted\n---\n")
+		writeFile(t, filepath.Join(snapDir, "snap-stray.md"), "# Snapshot stray\n")
+
+		t.Chdir(workRoot)
+		cfg := config.ADRPreset()
+		cfg.Dir = workDir
+		g := model.NewGraph()
+		g.SourceRoot = snapRoot
+		g.SourceDirs = map[string]string{"": snapDir}
+
+		for _, tc := range []struct {
+			name     string
+			findings []model.Finding
+		}{
+			{name: "CheckUnmanaged", findings: CheckUnmanaged(cfg, g)},
+			{name: "Check", findings: testFindingsFor(Check(g, cfg, testAsOf), model.RuleUnmanagedFile)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := testAssertSingleFinding(t, tc.findings, model.RuleUnmanagedFile, model.SeverityWarn, "")
+				if f.Location.Path != "docs/adr/snap-stray.md" || f.Location.Line != 1 {
+					t.Errorf("location = %+v, want docs/adr/snap-stray.md:1", f.Location)
+				}
+			})
+		}
+	})
+
+	t.Run("working-tree stray does not leak when snapshot dir is clean", func(t *testing.T) {
+		workRoot := t.TempDir()
+		workDir := filepath.Join(workRoot, "docs", "adr")
+		writeFile(t, filepath.Join(workDir, "work-stray.md"), "# Work stray\n")
+
+		snapRoot := t.TempDir()
+		snapDir := filepath.Join(snapRoot, "docs", "adr")
+		writeFile(t, filepath.Join(snapDir, "0001-ok.md"), "---\ntitle: Ok\nstatus: accepted\n---\n")
+
+		cfg := config.ADRPreset()
+		cfg.Dir = workDir
+		g := model.NewGraph()
+		g.SourceRoot = snapRoot
+		g.SourceDirs = map[string]string{"": snapDir}
+
+		if got := CheckUnmanaged(cfg, g); len(got) != 0 {
+			t.Fatalf("CheckUnmanaged = %+v, want none", got)
+		}
+		if got := testFindingsFor(Check(g, cfg, testAsOf), model.RuleUnmanagedFile); len(got) != 0 {
+			t.Fatalf("Check unmanaged = %+v, want none", got)
+		}
+	})
+
+	t.Run("falls back to cfg.Dir and working directory when SourceDirs and SourceRoot are unset", func(t *testing.T) {
+		workRoot := t.TempDir()
+		workDir := filepath.Join(workRoot, "docs", "adr")
+		writeFile(t, filepath.Join(workDir, "work-stray.md"), "# Work stray\n")
+
+		t.Chdir(workRoot)
+		cfg := config.ADRPreset()
+		cfg.Dir = workDir
+		g := model.NewGraph()
+
+		f := testAssertSingleFinding(t, testFindingsFor(Check(g, cfg, testAsOf), model.RuleUnmanagedFile),
+			model.RuleUnmanagedFile, model.SeverityWarn, "")
+		if f.Location.Path != "docs/adr/work-stray.md" || f.Location.Line != 1 {
+			t.Errorf("location = %+v, want docs/adr/work-stray.md:1", f.Location)
+		}
+	})
+
+	t.Run("honours SourceDirs even when cfg.Dir is empty", func(t *testing.T) {
+		snapRoot := t.TempDir()
+		snapDir := filepath.Join(snapRoot, "docs", "adr")
+		writeFile(t, filepath.Join(snapDir, "snap-stray.md"), "# Snapshot stray\n")
+
+		cfg := config.ADRPreset()
+		cfg.Dir = ""
+		g := model.NewGraph()
+		g.SourceRoot = snapRoot
+		g.SourceDirs = map[string]string{"": snapDir}
+
+		f := testAssertSingleFinding(t, CheckUnmanaged(cfg, g), model.RuleUnmanagedFile, model.SeverityWarn, "")
+		if f.Location.Path != "docs/adr/snap-stray.md" {
+			t.Errorf("location = %+v, want docs/adr/snap-stray.md", f.Location)
+		}
+	})
+}
+
+func TestBuildMarkdownDocumentLinksFollowSingleKindIDPattern(t *testing.T) {
+	cfg := config.ADRPreset()
+	cfg.ID = `^RFC-\d{3}$`
+	cfg.IDWidth = 0
+	cfg.References.Dangling = string(model.SeverityError)
+	cfg.Edges[1].RequireMention = string(model.SeverityError)
+
+	docs := []*parse.Document{
+		testDoc("RFC-001", map[string]any{
+			"status":     config.StatusAccepted,
+			"depends-on": []any{"RFC-002"},
+		}, "See [RFC 002](RFC-002.md), [RFC 003](./rfcs/RFC-003.md#context), [missing](RFC-099.md), [adr](0001-decision.md), [slug](RFC-002-title.md), and [readme](README.md).\n"),
+		testDoc("RFC-002", map[string]any{"status": config.StatusAccepted}, ""),
+		testDoc("RFC-003", map[string]any{"status": config.StatusAccepted}, ""),
+	}
+
+	g := Build(docs, cfg)
+
+	wantRefs := []model.Edge{
+		testRefEdge("RFC-001", "RFC-002"),
+		testRefEdge("RFC-001", "RFC-003"),
+	}
+	if !slices.EqualFunc(g.RefEdges, wantRefs, model.Edge.Equal) {
+		t.Fatalf("RefEdges = %+v, want %+v", g.RefEdges, wantRefs)
+	}
+
+	// Only RFC-099.md matches ^RFC-\d{3}$; 0001-decision.md, RFC-002-title.md,
+	// and README.md are not document links under this id pattern.
+	f := testAssertSingleFinding(t, g.Findings, model.RuleDanglingReference, model.SeverityError, "RFC-001")
+	if !strings.Contains(f.Detail, "RFC-099.md") {
+		t.Errorf("detail = %q, want RFC-099.md", f.Detail)
+	}
+
+	// The Markdown link to RFC-002.md also satisfies require_mention on depends-on.
+	if got := CheckUnmentionedEdges(g, cfg); len(got) != 0 {
+		t.Fatalf("CheckUnmentionedEdges = %+v, want none: RFC-002.md mentions RFC-002", got)
 	}
 }

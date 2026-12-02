@@ -101,38 +101,64 @@ func TestNewCreatesTheNextDocument(t *testing.T) {
 }
 
 func TestNewRewritesOnlyTheStatusOfTheSupersededDocument(t *testing.T) {
-	dir := copyFixture(t, "ok-basic")
-	superseded := docPath(dir, "000004.md")
-	untouched := filepath.Join(dir, "000003.md")
+	t.Run("proposed opening leaves predecessors untouched", func(t *testing.T) {
+		dir := copyFixture(t, "ok-basic")
+		predecessor := docPath(dir, "000004.md")
+		before, err := os.ReadFile(predecessor)
+		if err != nil {
+			t.Fatalf("read %s: %v", predecessor, err)
+		}
 
-	before, err := os.ReadFile(superseded)
-	if err != nil {
-		t.Fatalf("read %s: %v", superseded, err)
-	}
-	beforeUntouched, err := os.ReadFile(untouched)
-	if err != nil {
-		t.Fatalf("read %s: %v", untouched, err)
-	}
+		got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dir", dir)
+		assertExit(t, got, 0)
 
-	got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dir", dir)
-	assertExit(t, got, 0)
+		after, err := os.ReadFile(predecessor)
+		if err != nil {
+			t.Fatalf("read %s: %v", predecessor, err)
+		}
+		if !bytes.Equal(after, before) {
+			t.Errorf("predecessor was rewritten for a proposed successor:\ngot:\n%s\nwant:\n%s", after, before)
+		}
+	})
 
-	after, err := os.ReadFile(superseded)
-	if err != nil {
-		t.Fatalf("read %s: %v", superseded, err)
-	}
-	want := bytes.Replace(before, []byte("status: accepted\n"), []byte("status: superseded\n"), 1)
-	if !bytes.Equal(after, want) {
-		t.Errorf("superseded document changed beyond its status value:\ngot:\n%s\nwant:\n%s", after, want)
-	}
+	t.Run("binding opening rewrites only the status of the superseded document", func(t *testing.T) {
+		dir := copyFixture(t, "ok-basic")
+		cfgDir := writeDocs(t, map[string]string{
+			"docdag.yaml": "preset: adr\nstatus_values: [accepted, superseded]\n",
+		})
+		superseded := docPath(dir, "000004.md")
+		untouched := filepath.Join(dir, "000003.md")
 
-	afterUntouched, err := os.ReadFile(untouched)
-	if err != nil {
-		t.Fatalf("read %s: %v", untouched, err)
-	}
-	if !bytes.Equal(beforeUntouched, afterUntouched) {
-		t.Errorf("a document that is not superseded was rewritten:\ngot:\n%s\nwant:\n%s", afterUntouched, beforeUntouched)
-	}
+		before, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read %s: %v", superseded, err)
+		}
+		beforeUntouched, err := os.ReadFile(untouched)
+		if err != nil {
+			t.Fatalf("read %s: %v", untouched, err)
+		}
+
+		got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004",
+			"--config", filepath.Join(cfgDir, "docdag.yaml"), "--dir", dir)
+		assertExit(t, got, 0)
+
+		after, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read %s: %v", superseded, err)
+		}
+		want := bytes.Replace(before, []byte("status: accepted\n"), []byte("status: superseded\n"), 1)
+		if !bytes.Equal(after, want) {
+			t.Errorf("superseded document changed beyond its status value:\ngot:\n%s\nwant:\n%s", after, want)
+		}
+
+		afterUntouched, err := os.ReadFile(untouched)
+		if err != nil {
+			t.Fatalf("read %s: %v", untouched, err)
+		}
+		if !bytes.Equal(beforeUntouched, afterUntouched) {
+			t.Errorf("a document that is not superseded was rewritten:\ngot:\n%s\nwant:\n%s", afterUntouched, beforeUntouched)
+		}
+	})
 }
 
 func TestNewWithoutEdgesOmitsTheEdgeKeys(t *testing.T) {
@@ -177,10 +203,10 @@ func TestNewJSONReportsTheCreatedPath(t *testing.T) {
 	got := run(t, "new", "Rotate signing keys weekly", "--format", "json", "--dir", dir)
 
 	assertExit(t, got, 0)
-	payload := decodeJSON[map[string]string](t, got.stdout)
+	payload := decodeJSON[render.Created](t, got.stdout)
 	want := docPath(dir, "0004-rotate-signing-keys-weekly.md")
-	if payload["path"] != want {
-		t.Errorf("payload = %v, want the created path %q", payload, want)
+	if payload.SchemaVersion != render.CreatedSchemaVersion || payload.Path != want {
+		t.Errorf("payload = %+v, want schema_version=%d path=%q", payload, render.CreatedSchemaVersion, want)
 	}
 }
 
@@ -276,55 +302,111 @@ func TestNewDryRunOfAnExistingDocumentPlansNoWrite(t *testing.T) {
 }
 
 func TestNewDryRunPrintsThePlanAndWritesNothing(t *testing.T) {
-	dir := copyFixture(t, "ok-basic")
-	superseded := docPath(dir, "000004.md")
-	before, err := os.ReadFile(superseded)
-	if err != nil {
-		t.Fatalf("read %s: %v", superseded, err)
-	}
+	t.Run("proposed opening plans no rewrite", func(t *testing.T) {
+		dir := copyFixture(t, "ok-basic")
+		superseded := docPath(dir, "000004.md")
+		before, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read %s: %v", superseded, err)
+		}
 
-	got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dry-run", "--dir", dir)
+		got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dry-run", "--dir", dir)
 
-	assertExit(t, got, 0)
-	created := docPath(dir, "0007-adopt-content-addressed-cache-keys.md")
-	assertLines(t, "plan", lines(got.stdout), []string{
-		"create 0007 " + created,
-		"rewrite " + superseded + " status: superseded",
+		assertExit(t, got, 0)
+		created := docPath(dir, "0007-adopt-content-addressed-cache-keys.md")
+		assertLines(t, "plan", lines(got.stdout), []string{"create 0007 " + created})
+		if _, err := os.Stat(created); !os.IsNotExist(err) {
+			t.Error("--dry-run created the document it only planned")
+		}
+		after, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read %s: %v", superseded, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("--dry-run rewrote a document:\ngot:\n%s\nwant:\n%s", after, before)
+		}
 	})
-	if _, err := os.Stat(created); !os.IsNotExist(err) {
-		t.Error("--dry-run created the document it only planned")
-	}
-	after, err := os.ReadFile(superseded)
-	if err != nil {
-		t.Fatalf("read %s: %v", superseded, err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Errorf("--dry-run rewrote a document:\ngot:\n%s\nwant:\n%s", after, before)
-	}
+
+	t.Run("binding opening plans the predecessor rewrite without writing", func(t *testing.T) {
+		dir := copyFixture(t, "ok-basic")
+		cfgDir := writeDocs(t, map[string]string{
+			"docdag.yaml": "preset: adr\nstatus_values: [accepted, superseded]\n",
+		})
+		superseded := docPath(dir, "000004.md")
+		before, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read %s: %v", superseded, err)
+		}
+
+		got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dry-run",
+			"--config", filepath.Join(cfgDir, "docdag.yaml"), "--dir", dir)
+
+		assertExit(t, got, 0)
+		created := docPath(dir, "0007-adopt-content-addressed-cache-keys.md")
+		assertLines(t, "plan", lines(got.stdout), []string{
+			"create 0007 " + created,
+			"rewrite " + superseded + " status: superseded",
+		})
+		if _, err := os.Stat(created); !os.IsNotExist(err) {
+			t.Error("--dry-run created the document it only planned")
+		}
+		after, err := os.ReadFile(superseded)
+		if err != nil {
+			t.Fatalf("read %s: %v", superseded, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("--dry-run rewrote a document:\ngot:\n%s\nwant:\n%s", after, before)
+		}
+	})
 }
 
 func TestNewDryRunJSONPlan(t *testing.T) {
-	dir := copyFixture(t, "ok-basic")
+	t.Run("proposed opening emits empty rewrites", func(t *testing.T) {
+		dir := copyFixture(t, "ok-basic")
 
-	got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dry-run", "--format", "json", "--dir", dir)
+		got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dry-run", "--format", "json", "--dir", dir)
 
-	assertExit(t, got, 0)
-	plan := decodeJSON[render.Plan](t, got.stdout)
-	want := render.Plan{
-		SchemaVersion: render.PlanSchemaVersion,
-		ID:            "0007",
-		Path:          docPath(dir, "0007-adopt-content-addressed-cache-keys.md"),
-		Rewrites: []render.PlanRewrite{
-			{Path: docPath(dir, "000004.md"), Status: "superseded"},
-		},
-	}
-	if !reflect.DeepEqual(plan, want) {
-		t.Errorf("plan = %+v, want %+v", plan, want)
-	}
+		assertExit(t, got, 0)
+		plan := decodeJSON[render.Plan](t, got.stdout)
+		want := render.Plan{
+			SchemaVersion: render.PlanSchemaVersion,
+			ID:            "0007",
+			Path:          docPath(dir, "0007-adopt-content-addressed-cache-keys.md"),
+			Rewrites:      []render.PlanRewrite{},
+		}
+		if !reflect.DeepEqual(plan, want) {
+			t.Errorf("plan = %+v, want %+v", plan, want)
+		}
+	})
+
+	t.Run("binding opening includes planned rewrite", func(t *testing.T) {
+		dir := copyFixture(t, "ok-basic")
+		cfgDir := writeDocs(t, map[string]string{
+			"docdag.yaml": "preset: adr\nstatus_values: [accepted, superseded]\n",
+		})
+
+		got := run(t, "new", "Adopt content addressed cache keys", "--supersedes", "0004", "--dry-run", "--format", "json",
+			"--config", filepath.Join(cfgDir, "docdag.yaml"), "--dir", dir)
+
+		assertExit(t, got, 0)
+		plan := decodeJSON[render.Plan](t, got.stdout)
+		want := render.Plan{
+			SchemaVersion: render.PlanSchemaVersion,
+			ID:            "0007",
+			Path:          docPath(dir, "0007-adopt-content-addressed-cache-keys.md"),
+			Rewrites: []render.PlanRewrite{
+				{Path: docPath(dir, "000004.md"), Status: "superseded"},
+			},
+		}
+		if !reflect.DeepEqual(plan, want) {
+			t.Errorf("plan = %+v, want %+v", plan, want)
+		}
+	})
 }
 
 func TestNewNamesFilesTheWayTheCallerWouldTypeThem(t *testing.T) {
 	corpus := map[string]string{
+		"docdag.yaml":                 "preset: adr\nstatus_values: [accepted, superseded]\n",
 		"docs/adr/0001-a-decision.md": "---\ntitle: A decision\nstatus: accepted\ndate: 2025-01-01\n---\n\n# A decision\n",
 	}
 
@@ -423,8 +505,8 @@ func TestNewResolvesToTheCreatedDocument(t *testing.T) {
 
 	resolved := run(t, "resolve", "0001", "--dir", dir)
 	assertExit(t, resolved, 0)
-	// Resolution stops at non-binding successors, leaving the predecessor active until the proposed successor binds.
-	assertLines(t, "resolve", lines(resolved.stdout), []string{"0001"})
+	// Because 0007 opened as proposed, 0004 remained accepted and active while 0007 is reported as pending.
+	assertLines(t, "resolve", lines(resolved.stdout), []string{"0004"})
 	if !strings.Contains(resolved.stderr, "not yet binding") {
 		t.Errorf("stderr = %q, want pending successor note", resolved.stderr)
 	}
@@ -602,5 +684,357 @@ func TestNewDryRunPlansADocumentOfAKind(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(vault, "spec", "clauses", "UZ-V-007.md")); !os.IsNotExist(err) {
 		t.Error("--dry-run created the document it only planned")
+	}
+}
+
+func TestNewSpecPresetWithEdgeAndEdgeAttr(t *testing.T) {
+	t.Run("supersedes with required reason and about edge succeeds and validates cleanly on edges", func(t *testing.T) {
+		vault := copyFixtureTree(t, "spec-vault")
+		cfg := filepath.Join(vault, "docdag.yaml")
+		predPath := filepath.Join(vault, "spec", "clauses", "UZ-V-001.md")
+		beforePred, err := os.ReadFile(predPath)
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+
+		got := run(t, "new", "Evidence carries hashes",
+			"--kind", "clause", "--id", "UZ-V-007",
+			"--supersedes", "UZ-V-001",
+			"--edge-attr", "supersedes.reason=conflict",
+			"--edge", "about=topic/evidence",
+			"--config", cfg)
+		assertExit(t, got, 0)
+
+		createdPath := filepath.Join(vault, "spec", "clauses", "UZ-V-007.md")
+		src, err := os.ReadFile(createdPath)
+		if err != nil {
+			t.Fatalf("read created: %v", err)
+		}
+		if !strings.Contains(string(src), `supersedes:`+"\n"+`  - {ref: "UZ-V-001", reason: "conflict"}`) {
+			t.Errorf("created document missing attributed supersedes:\n%s", src)
+		}
+		if !strings.Contains(string(src), "about:\n  - \"topic/evidence\"\n") {
+			t.Errorf("created document missing about edge:\n%s", src)
+		}
+		afterPred, err := os.ReadFile(predPath)
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+		if !bytes.Equal(beforePred, afterPred) {
+			t.Error("predecessor UZ-V-001 was rewritten despite proposed opening status")
+		}
+
+		validated := run(t, "validate", "--config", cfg)
+		var own []string
+		for _, line := range findingLines(validated.stdout) {
+			if strings.Contains(line, "UZ-V-007") {
+				own = append(own, line)
+			}
+		}
+		assertLines(t, "findings about UZ-V-007", own, []string{
+			`UZ-V-007.md:5: ERROR missing_field UZ-V-007: frontmatter key "modality" is required, one of: MUST, MUST_NOT, SHOULD, SHOULD_NOT, MAY`,
+		})
+	})
+
+	t.Run("per-ref edge-attr overrides type-wide edge-attr", func(t *testing.T) {
+		vault := copyFixtureTree(t, "spec-vault")
+		cfg := filepath.Join(vault, "docdag.yaml")
+
+		got := run(t, "new", "Consolidate rules",
+			"--kind", "clause", "--id", "UZ-V-007",
+			"--edge", "supersedes=UZ-V-001",
+			"--edge", "supersedes=UZ-V-002",
+			"--edge-attr", "supersedes@UZ-V-002.reason=vocabulary",
+			"--edge-attr", "supersedes.reason=conflict",
+			"--config", cfg)
+		assertExit(t, got, 0)
+
+		src, err := os.ReadFile(filepath.Join(vault, "spec", "clauses", "UZ-V-007.md"))
+		if err != nil {
+			t.Fatalf("read created: %v", err)
+		}
+		want := "supersedes:\n" +
+			"  - {ref: \"UZ-V-001\", reason: \"conflict\"}\n" +
+			"  - {ref: \"UZ-V-002\", reason: \"vocabulary\"}\n"
+		if !strings.Contains(string(src), want) {
+			t.Errorf("created document =\n%s\nwant:\n%s", src, want)
+		}
+	})
+
+	t.Run("measure with numeric and string required attrs passes validate", func(t *testing.T) {
+		vault := copyFixtureTree(t, "spec-vault")
+		cfg := filepath.Join(vault, "docdag.yaml")
+		before := run(t, "validate", "--config", cfg)
+
+		got := run(t, "new", "September agreement check",
+			"--kind", "measure", "--id", "interp/UZ-V-001@2026-09-01",
+			"--edge", "measures=UZ-V-001",
+			"--edge-attr", "measures.agreement=0.95",
+			"--edge-attr", "measures.model=sonnet",
+			"--config", cfg)
+		assertExit(t, got, 0)
+
+		after := run(t, "validate", "--config", cfg)
+		assertLines(t, "validate findings unchanged", findingLines(after.stdout), findingLines(before.stdout))
+	})
+
+	t.Run("missing required attr exits 2 naming --edge-attr", func(t *testing.T) {
+		vault := copyFixtureTree(t, "spec-vault")
+		got := run(t, "new", "Evidence carries hashes",
+			"--kind", "clause", "--id", "UZ-V-007",
+			"--supersedes", "UZ-V-001",
+			"--config", filepath.Join(vault, "docdag.yaml"))
+
+		assertExit(t, got, 2)
+		if !strings.Contains(got.stderr, "--edge-attr") || !strings.Contains(got.stderr, "reason") {
+			t.Errorf("stderr = %q, want --edge-attr and reason", got.stderr)
+		}
+	})
+}
+
+func TestNewCustomEdgeAndRetract(t *testing.T) {
+	dir := copyFixture(t, "ok-basic")
+	cfgDir := writeDocs(t, map[string]string{
+		"docdag.yaml": "preset: adr\nextend:\n  edges:\n    - name: amends\n      key: amends\n      direction: forward\n",
+	})
+	cfgPath := filepath.Join(cfgDir, "docdag.yaml")
+
+	got := run(t, "new", "Amend polling and retract bad link",
+		"--edge", "amends=0004",
+		"--retract", "0004,depends-on,0003",
+		"--config", cfgPath, "--dir", dir)
+	assertExit(t, got, 0)
+
+	createdPath := docPath(dir, "0007-amend-polling-and-retract-bad-link.md")
+	src, err := os.ReadFile(createdPath)
+	if err != nil {
+		t.Fatalf("read created: %v", err)
+	}
+	wantBlock := "amends:\n  - \"0004\"\nretracts:\n  - {from: \"0004\", edge: depends-on, to: \"0003\"}\n"
+	if !strings.Contains(string(src), wantBlock) {
+		t.Errorf("created document =\n%s\nwant block:\n%s", src, wantBlock)
+	}
+
+	validated := run(t, "validate", "--config", cfgPath, "--dir", dir)
+	assertExit(t, validated, 0)
+	assertPrefixes(t, "findings", findingLines(validated.stdout), nil)
+}
+
+func TestNewEdgeFlagErrorsExitTwo(t *testing.T) {
+	okBasic := fixture(t, "ok-basic")
+	specCfg := specVaultConfig(t)
+	tests := []struct {
+		name     string
+		args     []string
+		wantFlag string
+	}{
+		{
+			name:     "malformed --edge",
+			args:     []string{"new", "Title", "--edge", "depends-on", "--dir", okBasic},
+			wantFlag: "--edge",
+		},
+		{
+			name:     "unknown edge on --edge",
+			args:     []string{"new", "Title", "--edge", "bogus=0004", "--dir", okBasic},
+			wantFlag: "--edge",
+		},
+		{
+			name:     "malformed --edge-attr",
+			args:     []string{"new", "Title", "--edge-attr", "supersedes=conflict", "--dir", okBasic},
+			wantFlag: "--edge-attr",
+		},
+		{
+			name:     "unknown attribute on --edge-attr",
+			args:     []string{"new", "Title", "--depends-on", "0003", "--edge-attr", "depends-on.foo=bar", "--dir", okBasic},
+			wantFlag: "--edge-attr",
+		},
+		{
+			name:     "invalid attribute value on --edge-attr",
+			args:     []string{"new", "Title", "--kind", "clause", "--id", "UZ-V-007", "--supersedes", "UZ-V-001", "--edge-attr", "supersedes.reason=bogus", "--config", specCfg},
+			wantFlag: "--edge-attr",
+		},
+		{
+			name:     "unmatched per-ref on --edge-attr",
+			args:     []string{"new", "Title", "--kind", "clause", "--id", "UZ-V-007", "--supersedes", "UZ-V-001", "--edge-attr", "supersedes.reason=conflict", "--edge-attr", "supersedes@UZ-V-002.reason=vocabulary", "--config", specCfg},
+			wantFlag: "--edge-attr",
+		},
+		{
+			name:     "malformed --retract",
+			args:     []string{"new", "Title", "--retract", "0004,depends-on", "--dir", okBasic},
+			wantFlag: "--retract",
+		},
+		{
+			name:     "unknown edge on --retract",
+			args:     []string{"new", "Title", "--retract", "0004,bogus,0003", "--dir", okBasic},
+			wantFlag: "--retract",
+		},
+		{
+			name:     "non-id-shaped endpoint on --retract",
+			args:     []string{"new", "Title", "--retract", "not-an-id,depends-on,0003", "--dir", okBasic},
+			wantFlag: "--retract",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := run(t, tt.args...)
+			assertExit(t, got, 2)
+			if !strings.Contains(got.stderr, tt.wantFlag) {
+				t.Errorf("stderr = %q, want it to mention %q", got.stderr, tt.wantFlag)
+			}
+		})
+	}
+}
+
+func TestNewSupersedeNotePreservesLineEndings(t *testing.T) {
+	t.Run("binding rewrite appends rendered note preserving CRLF", func(t *testing.T) {
+		root := writeDocs(t, map[string]string{
+			"docdag.yaml":                "preset: adr\ndir: docs/adr\nstatus_values: [accepted, superseded]\nsupersede_note: \"> Superseded by [[{id}]] on {date}.\"\n",
+			"docs/adr/0001-first-adr.md": "---\r\ntitle: First ADR\r\nstatus: accepted\r\ndate: 2025-01-01\r\n---\r\n\r\n# First ADR\r\n\r\n## Status\r\n\r\nAccepted\r\n",
+		})
+		cfgPath := filepath.Join(root, "docdag.yaml")
+		predPath := filepath.Join(root, "docs", "adr", "0001-first-adr.md")
+
+		got := run(t, "new", "Second ADR", "--edge", "supersedes=0001", "--config", cfgPath)
+		assertExit(t, got, 0)
+
+		createdPath := filepath.Join(root, "docs", "adr", "0002-second-adr.md")
+		createdSrc, err := os.ReadFile(createdPath)
+		if err != nil {
+			t.Fatalf("read created: %v", err)
+		}
+		fm, _ := splitDocument(t, createdSrc)
+		date := fmt.Sprint(fm["date"])
+
+		after, err := os.ReadFile(predPath)
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+		want := "---\r\ntitle: First ADR\r\nstatus: superseded\r\ndate: 2025-01-01\r\n---\r\n\r\n# First ADR\r\n\r\n## Status\r\n\r\nAccepted\r\n\r\n> Superseded by [[0002]] on " + date + ".\r\n"
+		if string(after) != want {
+			t.Errorf("predecessor =\n%q\nwant:\n%q", after, want)
+		}
+	})
+
+	t.Run("empty supersede_note appends no note", func(t *testing.T) {
+		root := writeDocs(t, map[string]string{
+			"docdag.yaml":                "preset: adr\ndir: docs/adr\nstatus_values: [accepted, superseded]\n",
+			"docs/adr/0001-first-adr.md": "---\ntitle: First ADR\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First ADR\n",
+		})
+		got := run(t, "new", "Second ADR", "--supersedes", "0001", "--config", filepath.Join(root, "docdag.yaml"))
+		assertExit(t, got, 0)
+
+		after, err := os.ReadFile(filepath.Join(root, "docs", "adr", "0001-first-adr.md"))
+		if err != nil {
+			t.Fatalf("read predecessor: %v", err)
+		}
+		want := "---\ntitle: First ADR\nstatus: superseded\ndate: 2025-01-01\n---\n\n# First ADR\n"
+		if string(after) != want {
+			t.Errorf("predecessor =\n%q\nwant:\n%q", after, want)
+		}
+	})
+}
+
+func TestNewSingleKindIDPattern(t *testing.T) {
+	root := writeDocs(t, map[string]string{
+		"docdag.yaml":    "preset: adr\ndir: docs/rfc\nid: '^RFC-\\d{3}$'\n",
+		"docs/rfc/.keep": "",
+	})
+	cfgPath := filepath.Join(root, "docdag.yaml")
+
+	t.Run("missing --id exits 2", func(t *testing.T) {
+		got := run(t, "new", "Adopt HTTP/3", "--config", cfgPath)
+		assertExit(t, got, 2)
+		if !strings.Contains(got.stderr, "--id") {
+			t.Errorf("stderr = %q, want --id", got.stderr)
+		}
+	})
+
+	t.Run("invalid --id fails pattern validation", func(t *testing.T) {
+		got := run(t, "new", "Adopt HTTP/3", "--id", "0001", "--config", cfgPath)
+		assertExit(t, got, 1)
+		if !strings.Contains(got.stderr, `^RFC-\d{3}$`) {
+			t.Errorf("stderr = %q, want id pattern", got.stderr)
+		}
+	})
+
+	t.Run("valid --id writes <id>.md", func(t *testing.T) {
+		got := run(t, "new", "Adopt HTTP/3", "--id", "RFC-001", "--config", cfgPath)
+		assertExit(t, got, 0)
+
+		wantPath := docPath(root, "docs", "rfc", "RFC-001.md")
+		assertLines(t, "created path", lines(got.stdout), []string{wantPath})
+
+		src, err := os.ReadFile(wantPath)
+		if err != nil {
+			t.Fatalf("read created: %v", err)
+		}
+		fm, _ := splitDocument(t, src)
+		if fm["id"] != "RFC-001" {
+			t.Errorf("id = %v, want RFC-001", fm["id"])
+		}
+	})
+}
+
+func TestNewRequiredSectionsSkeleton(t *testing.T) {
+	t.Run("single-kind skeleton satisfies validate sections check", func(t *testing.T) {
+		root := writeDocs(t, map[string]string{
+			"docdag.yaml":    "preset: adr\ndir: docs/adr\nsections:\n  required: [\"Context\", \"Decision|Decision Outcome\", \"Consequences\"]\n  level: 2\n  ordered: true\n",
+			"docs/adr/.keep": "",
+		})
+		cfgPath := filepath.Join(root, "docdag.yaml")
+
+		got := run(t, "new", "Use connection pooling", "--config", cfgPath)
+		assertExit(t, got, 0)
+
+		createdPath := filepath.Join(root, "docs", "adr", "0001-use-connection-pooling.md")
+		src, err := os.ReadFile(createdPath)
+		if err != nil {
+			t.Fatalf("read created: %v", err)
+		}
+		_, body := splitDocument(t, src)
+		wantBody := "\n# Use connection pooling\n\n## Context\n\n## Decision\n\n## Consequences\n"
+		if body != wantBody {
+			t.Errorf("body =\n%q\nwant:\n%q", body, wantBody)
+		}
+
+		validated := run(t, "validate", "--config", cfgPath)
+		assertExit(t, validated, 0)
+		assertPrefixes(t, "findings", findingLines(validated.stdout), nil)
+	})
+
+	t.Run("multi-kind skeleton uses configured heading level and first alternative", func(t *testing.T) {
+		vault := copyFixtureTree(t, "spec-vault")
+		cfgPath := filepath.Join(vault, "docdag.yaml")
+		cfgBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		extra := "\nsections:\n  required: [\"Statement\", \"Rationale|Motivation\"]\n  level: 3\n  ordered: true\n"
+		if err := os.WriteFile(cfgPath, append(cfgBytes, extra...), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		got := run(t, "new", "Record seeds", "--kind", "clause", "--id", "UZ-V-007", "--config", cfgPath)
+		assertExit(t, got, 0)
+
+		src, err := os.ReadFile(filepath.Join(vault, "spec", "clauses", "UZ-V-007.md"))
+		if err != nil {
+			t.Fatalf("read created: %v", err)
+		}
+		_, body := splitDocument(t, src)
+		wantBody := "\n# Record seeds\n\n### Statement\n\n### Rationale\n"
+		if body != wantBody {
+			t.Errorf("body =\n%q\nwant:\n%q", body, wantBody)
+		}
+	})
+}
+
+func TestNewHelpReflectsBindingRewritesAndGenericFlags(t *testing.T) {
+	got := run(t, "new", "--help")
+	assertExit(t, got, 0)
+	for _, want := range []string{"--edge", "--edge-attr", "--retract", "binding", "status_drift"} {
+		if !strings.Contains(got.stdout, want) {
+			t.Errorf("help output missing %q:\n%s", want, got.stdout)
+		}
 	}
 }

@@ -1365,11 +1365,12 @@ func TestKinds(t *testing.T) {
 }
 
 func TestKindDirKeepsWhatDirSkips(t *testing.T) {
-	// The single-kind reader decides by file name and skips what it does not
-	// recognize. A kind's directory is the declaration instead, so nothing is
-	// skipped and a file that yields no identity comes back to be reported.
+	// Unlike Dir, KindDir keeps non-exempt files that yield no identity so
+	// CheckDocuments can report id_mismatch; exempt files (README.md, etc.)
+	// are skipped in both paths.
 	root := testWriteDocs(t, map[string]string{
 		filepath.Join("clauses", "UZ-V-001.md"): "---\ntitle: First\n---\n\n# First\n",
+		filepath.Join("clauses", "notes.md"):    "# Loose notes\n",
 		filepath.Join("clauses", "README.md"):   "# Clauses\n",
 	})
 	cfg := testKindsConfig(root)
@@ -1379,11 +1380,368 @@ func TestKindDirKeepsWhatDirSkips(t *testing.T) {
 		t.Fatalf("KindDir: %v", err)
 	}
 
-	if got := testNames(docs); !slices.Equal(got, []string{"README.md", "UZ-V-001.md"}) {
-		t.Fatalf("names = %v, want the stray file kept beside the document", got)
+	if got := testNames(docs); !slices.Equal(got, []string{"UZ-V-001.md", "notes.md"}) {
+		t.Fatalf("names = %v, want only the document and the non-exempt stray file", got)
 	}
-	if docs[0].ID != "" {
-		t.Errorf("README id = %q, want none", docs[0].ID)
+	if docs[1].ID != "" {
+		t.Errorf("notes id = %q, want none", docs[1].ID)
+	}
+}
+
+func TestIsExempt(t *testing.T) {
+	cfgWithTpl := config.ADRPreset()
+	cfgWithTpl.Template = "docs/adr/custom-template.md"
+
+	cfgFlatTpl := config.ADRPreset()
+	cfgFlatTpl.Template = "custom-template.md"
+
+	tests := []struct {
+		name string
+		file string
+		dir  string
+		cfg  config.Config
+		want bool
+	}{
+		{name: "underscore prefix", file: "_draft.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "dot prefix", file: ".notes.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "README.md", file: "README.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "readme.md case-insensitive", file: "readme.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "index.md", file: "index.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "INDEX.md case-insensitive", file: "INDEX.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "template.md", file: "template.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "Template.md case-insensitive", file: "Template.md", dir: "docs/adr", cfg: config.ADRPreset(), want: true},
+		{name: "configured template in matching dir", file: "custom-template.md", dir: "docs/adr", cfg: cfgWithTpl, want: true},
+		{name: "configured template under rooted dir", file: "custom-template.md", dir: "/repo/docs/adr", cfg: cfgWithTpl, want: true},
+		{name: "configured template with clean-equivalent dir", file: "custom-template.md", dir: "./docs/adr/", cfg: cfgWithTpl, want: true},
+		{name: "configured template without dir matches any dir", file: "custom-template.md", dir: "docs/rfc", cfg: cfgFlatTpl, want: true},
+		{name: "configured template in different dir is not exempt", file: "custom-template.md", dir: "docs/rfc", cfg: cfgWithTpl, want: false},
+		{name: "regular ADR filename", file: "0001-decision.md", dir: "docs/adr", cfg: config.ADRPreset(), want: false},
+		{name: "non-exempt stray markdown", file: "notes.md", dir: "docs/adr", cfg: config.ADRPreset(), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsExempt(tt.file, tt.dir, tt.cfg); got != tt.want {
+				t.Errorf("IsExempt(%q, %q) = %v, want %v", tt.file, tt.dir, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestKindDirSkipsExemptFiles(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		files    map[string]string
+		want     []string
+	}{
+		{
+			name:     "conventional exempt files are skipped while stray files stay",
+			template: "custom-tpl.md",
+			files: map[string]string{
+				"UZ-V-001.md":   "---\ntitle: First\n---\n",
+				"README.md":     "# Clauses\n",
+				"readme.md":     "# Lowercase readme\n",
+				"index.md":      "# Index\n",
+				"template.md":   "# Template\n",
+				"custom-tpl.md": "# Configured template\n",
+				"_scratch.md":   "# Scratch\n",
+				".hidden.md":    "# Hidden\n",
+				"stray.md":      "# Stray non-exempt file\n",
+			},
+			want: []string{"UZ-V-001.md", "stray.md"},
+		},
+		{
+			name:     "configured template in kind subdir path is skipped",
+			template: "clauses/tpl.md",
+			files: map[string]string{
+				"UZ-V-001.md": "---\ntitle: First\n---\n",
+				"tpl.md":      "# Kind template\n",
+			},
+			want: []string{"UZ-V-001.md"},
+		},
+		{
+			name:     "configured template in another dir is not skipped",
+			template: "other/tpl.md",
+			files: map[string]string{
+				"UZ-V-001.md": "---\ntitle: First\n---\n",
+				"tpl.md":      "# Same basename elsewhere\n",
+			},
+			want: []string{"UZ-V-001.md", "tpl.md"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := make(map[string]string, len(tt.files))
+			for name, body := range tt.files {
+				files[filepath.Join("clauses", name)] = body
+			}
+			root := testWriteDocs(t, files)
+			cfg := testKindsConfig(root)
+			cfg.Template = tt.template
+
+			docs, err := KindDir(cfg.Kinds["clause"].Dir, cfg, "clause")
+			if err != nil {
+				t.Fatalf("KindDir: %v", err)
+			}
+			if got := testNames(docs); !slices.Equal(got, tt.want) {
+				t.Fatalf("names = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFileWithSingleKindID(t *testing.T) {
+	tests := []struct {
+		name          string
+		idPattern     string
+		filename      string
+		content       string
+		wantID        string
+		wantIdentity  string
+		wantMatch     bool
+		wantFront     bool
+		wantDecodeErr bool
+	}{
+		{
+			name:         "stem carries identity when frontmatter id is absent",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "RFC-001.md",
+			content:      "---\ntitle: Protocol\nstatus: accepted\n---\n\n# Protocol\n",
+			wantID:       "RFC-001",
+			wantIdentity: "RFC-001",
+			wantMatch:    true,
+			wantFront:    true,
+		},
+		{
+			name:         "stem carries identity when frontmatter is absent",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "RFC-002.md",
+			content:      "# No frontmatter\n",
+			wantID:       "RFC-002",
+			wantIdentity: "RFC-002",
+			wantMatch:    true,
+			wantFront:    false,
+		},
+		{
+			name:          "stem carries identity when frontmatter fails to decode",
+			idPattern:     `RFC-\d{3}`,
+			filename:      "RFC-003.md",
+			content:       "---\ntitle: [unterminated\n---\n",
+			wantID:        "RFC-003",
+			wantIdentity:  "RFC-003",
+			wantMatch:     true,
+			wantFront:     true,
+			wantDecodeErr: true,
+		},
+		{
+			name:         "frontmatter id overrides slugged filename",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "RFC-004-streaming.md",
+			content:      "---\ntitle: Streaming\nid: RFC-004\n---\n\n# Streaming\n",
+			wantID:       "RFC-004",
+			wantIdentity: "RFC-004",
+			wantMatch:    true,
+			wantFront:    true,
+		},
+		{
+			name:         "wikilinked frontmatter id is unwrapped",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "wrapped.md",
+			content:      "---\ntitle: Wrapped\nid: \"[[RFC-005]]\"\n---\n",
+			wantID:       "RFC-005",
+			wantIdentity: "[[RFC-005]]",
+			wantMatch:    true,
+			wantFront:    true,
+		},
+		{
+			name:         "slash pattern reads identity from frontmatter id",
+			idPattern:    `conform/[a-z0-9-]+`,
+			filename:     "check-one.md",
+			content:      "---\ntitle: Check one\nid: conform/check-one\n---\n",
+			wantID:       "conform/check-one",
+			wantIdentity: "conform/check-one",
+			wantMatch:    true,
+			wantFront:    true,
+		},
+		{
+			name:         "slash pattern without frontmatter id yields no match",
+			idPattern:    `conform/[a-z0-9-]+`,
+			filename:     "check-one.md",
+			content:      "---\ntitle: Check one\n---\n",
+			wantID:       "",
+			wantIdentity: "check-one",
+			wantMatch:    false,
+			wantFront:    true,
+		},
+		{
+			name:         "non-matching frontmatter id overrides matching stem and rejects",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "RFC-006.md",
+			content:      "---\ntitle: Bad ID\nid: ADR-006\n---\n",
+			wantID:       "",
+			wantIdentity: "ADR-006",
+			wantMatch:    false,
+			wantFront:    true,
+		},
+		{
+			name:         "blank frontmatter id yields no match",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "RFC-007.md",
+			content:      "---\ntitle: Blank ID\nid: \"   \"\n---\n",
+			wantID:       "",
+			wantIdentity: "",
+			wantMatch:    false,
+			wantFront:    true,
+		},
+		{
+			name:         "non-matching stem without frontmatter id yields no match",
+			idPattern:    `RFC-\d{3}`,
+			filename:     "notes.md",
+			content:      "# Notes\n",
+			wantID:       "",
+			wantIdentity: "notes",
+			wantMatch:    false,
+			wantFront:    false,
+		},
+		{
+			name:         "numeric literal frontmatter id preserves leading zeros",
+			idPattern:    `\d{4}`,
+			filename:     "eleven.md",
+			content:      "---\nid: 0011\ntitle: Eleven\n---\n",
+			wantID:       "0011",
+			wantIdentity: "0011",
+			wantMatch:    true,
+			wantFront:    true,
+		},
+		{
+			name:         "without cfg.ID frontmatter id is ignored and ADR filename rules hold",
+			idPattern:    "",
+			filename:     "0004-decision.md",
+			content:      "---\nid: 9999\ntitle: Decision\n---\n",
+			wantID:       "0004",
+			wantIdentity: "0004-decision.md",
+			wantMatch:    true,
+			wantFront:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.ADRPreset()
+			if tt.idPattern != "" {
+				cfg.ID = tt.idPattern
+				cfg.IDWidth = 0
+			}
+			dir := testWriteDocs(t, map[string]string{tt.filename: tt.content})
+
+			doc, err := File(filepath.Join(dir, tt.filename), cfg)
+			if err != nil {
+				t.Fatalf("File: %v", err)
+			}
+			if doc.ID.String() != tt.wantID {
+				t.Errorf("ID = %q, want %q", doc.ID, tt.wantID)
+			}
+			if doc.Identity != tt.wantIdentity {
+				t.Errorf("Identity = %q, want %q", doc.Identity, tt.wantIdentity)
+			}
+			if doc.MatchesPattern != tt.wantMatch {
+				t.Errorf("MatchesPattern = %v, want %v", doc.MatchesPattern, tt.wantMatch)
+			}
+			if doc.HasFrontmatter != tt.wantFront {
+				t.Errorf("HasFrontmatter = %v, want %v", doc.HasFrontmatter, tt.wantFront)
+			}
+			if (doc.Err != nil) != tt.wantDecodeErr {
+				t.Errorf("Err = %v, wantDecodeErr = %v", doc.Err, tt.wantDecodeErr)
+			}
+		})
+	}
+}
+
+func TestDirAndUnmanagedWithSingleKindID(t *testing.T) {
+	tests := []struct {
+		name          string
+		idPattern     string
+		files         map[string]string
+		wantManaged   []string
+		wantIDs       []string
+		wantUnmanaged []string
+	}{
+		{
+			name:      "stem and frontmatter ids are managed while mismatches are unmanaged and exempts are skipped",
+			idPattern: `RFC-\d{3}`,
+			files: map[string]string{
+				"RFC-001.md":           "---\ntitle: First\n---\n",
+				"RFC-002-streaming.md": "---\nid: RFC-002\ntitle: Second\n---\n",
+				"RFC-003.md":           "---\nid: bad-id\ntitle: Bad\n---\n",
+				"notes.md":             "# Loose notes\n",
+				"README.md":            "# RFCs\n",
+				"index.md":             "# Index\n",
+				"template.md":          "# Template\n",
+				"_draft.md":            "# Draft\n",
+				".hidden.md":           "# Hidden\n",
+			},
+			wantManaged:   []string{"RFC-001.md", "RFC-002-streaming.md"},
+			wantIDs:       []string{"RFC-001", "RFC-002"},
+			wantUnmanaged: []string{"RFC-003.md", "notes.md"},
+		},
+		{
+			name:      "exempt names are still skipped even when pattern matches their stem",
+			idPattern: `[A-Za-z0-9_-]+`,
+			files: map[string]string{
+				"RFC-001.md":  "---\ntitle: First\n---\n",
+				"README.md":   "# Readme\n",
+				"index.md":    "# Index\n",
+				"template.md": "# Template\n",
+				"_draft.md":   "# Draft\n",
+				".notes.md":   "# Notes\n",
+			},
+			wantManaged: []string{"RFC-001.md"},
+			wantIDs:     []string{"RFC-001"},
+		},
+		{
+			name:      "without cfg.ID frontmatter id does not make an unmanaged filename managed",
+			idPattern: "",
+			files: map[string]string{
+				"0001-first.md": "---\ntitle: First\n---\n",
+				"notes.md":      "---\nid: \"0002\"\ntitle: Notes\n---\n",
+				"README.md":     "# Readme\n",
+			},
+			wantManaged:   []string{"0001-first.md"},
+			wantIDs:       []string{"0001"},
+			wantUnmanaged: []string{"notes.md"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.ADRPreset()
+			if tt.idPattern != "" {
+				cfg.ID = tt.idPattern
+				cfg.IDWidth = 0
+			}
+			dir := testWriteDocs(t, tt.files)
+
+			docs, err := Dir(dir, cfg)
+			if err != nil {
+				t.Fatalf("Dir: %v", err)
+			}
+			if got := testNames(docs); !slices.Equal(got, tt.wantManaged) {
+				t.Errorf("Dir names = %v, want %v", got, tt.wantManaged)
+			}
+			if got := testIDs(docs); !slices.Equal(got, tt.wantIDs) {
+				t.Errorf("Dir IDs = %v, want %v", got, tt.wantIDs)
+			}
+
+			var wantPaths []string
+			for _, name := range tt.wantUnmanaged {
+				wantPaths = append(wantPaths, filepath.Join(dir, name))
+			}
+			if got := Unmanaged(dir, cfg); !slices.Equal(got, wantPaths) {
+				t.Errorf("Unmanaged = %v, want %v", got, wantPaths)
+			}
+		})
 	}
 }
 

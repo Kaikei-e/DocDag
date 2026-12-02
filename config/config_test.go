@@ -1867,8 +1867,13 @@ func TestValidateEdgeTargets(t *testing.T) {
 			target: &TargetCondition{Condition: Condition{AnyOf: []Condition{{NotInbound: "supersedes"}, {Not: &Condition{Inbound: EdgeCondition{Edge: "depends-on"}}}}}},
 		},
 		{
-			name:   "a projection read as a virtual attribute",
-			target: &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{ProjectionAcceptedUnsuperseded: testEq("true")}}},
+			name:   "a non-via projection read as a virtual attribute",
+			target: &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{"depended_on": testEq("true")}}},
+		},
+		{
+			name:    "a projection using via_inbound cannot be read in a target",
+			target:  &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{ProjectionAcceptedUnsuperseded: testEq("true")}}},
+			wantErr: true,
 		},
 		{
 			name:    "a leaf_of naming an undeclared edge",
@@ -1909,7 +1914,7 @@ func TestValidateEdgeTargets(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := ADRPreset()
+			cfg := testProjectionConfig()
 			testTarget(&cfg, tt.target)
 
 			err := cfg.Validate()
@@ -2117,6 +2122,307 @@ func TestValidateRejectsReservedRetractsKey(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), KeyRetracts) {
 				t.Errorf("error = %q, want it to mention %q", err.Error(), KeyRetracts)
+			}
+		})
+	}
+}
+
+func TestValidateTopLevelID(t *testing.T) {
+	tests := []struct {
+		name    string
+		base    func() Config
+		mutate  func(*Config)
+		wantErr bool
+	}{
+		{
+			name:   "anchored single-kind pattern",
+			mutate: func(c *Config) { c.ID = `^RFC-\d{3}$` },
+		},
+		{
+			name:   "unanchored single-kind pattern",
+			mutate: func(c *Config) { c.ID = `ADR-\d{4}-\d{2}` },
+		},
+		{
+			name:   "slash-bearing single-kind pattern",
+			mutate: func(c *Config) { c.ID = `^rfc/[a-z0-9-]+$` },
+		},
+		{
+			name:    "invalid regex",
+			mutate:  func(c *Config) { c.ID = `^RFC-([0-9]$` },
+			wantErr: true,
+		},
+		{
+			name: "top-level id alongside explicit kinds",
+			mutate: func(c *Config) {
+				c.ID = `^RFC-\d{3}$`
+				c.Kinds = testKinds()
+			},
+			wantErr: true,
+		},
+		{
+			name:    "top-level id alongside spec preset kinds",
+			base:    SpecPreset,
+			mutate:  func(c *Config) { c.ID = `^RFC-\d{3}$` },
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := ADRPreset()
+			if tt.base != nil {
+				cfg = tt.base()
+			}
+			tt.mutate(&cfg)
+
+			err := cfg.Validate()
+			if tt.wantErr {
+				if !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("Validate = %v, want model.ErrInvalidConfig", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate = %v, want no error", err)
+			}
+		})
+	}
+}
+
+func TestValidateModalDepth(t *testing.T) {
+	t.Run("built-in presets are depth 1 and valid", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			cfg  Config
+		}{
+			{name: "adr", cfg: ADRPreset()},
+			{name: "spec", cfg: SpecPreset()},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				if err := tt.cfg.Validate(); err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				metrics := make(map[string]projectionMetrics, len(tt.cfg.Projections))
+				for _, spec := range tt.cfg.Projections {
+					m := conditionsMetrics(spec.Conditions(), metrics)
+					if m.depth != 1 {
+						t.Errorf("projection %q depth = %d, want 1", spec.Name, m.depth)
+					}
+					metrics[spec.Name] = m
+				}
+			})
+		}
+	})
+
+	tests := []struct {
+		name        string
+		projections []ProjectionSpec
+		rules       []Rule
+		target      *TargetCondition
+		wantErr     string
+	}{
+		{
+			name: "depth 0 plain attr projection and depth 1 via over it",
+			projections: []ProjectionSpec{
+				{Name: "p0", When: Condition{Attr: map[string]AttrCondition{"status": testEq(StatusAccepted)}}},
+				{Name: "p1", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p0": testEq(ProjectionTrue)}}}},
+				{Name: "p2", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p1": testEq(ProjectionTrue)}}}},
+			},
+			rules: []Rule{
+				{Name: "reads_p2", Severity: model.SeverityWarn, When: Condition{Attr: map[string]AttrCondition{"p2": testEq(ProjectionTrue)}}, Message: "m"},
+				{Name: "via_p1", Severity: model.SeverityWarn, When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p1": testEq(ProjectionTrue)}}}, Message: "m"},
+			},
+			target: &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{"p0": testEq(ProjectionTrue)}}},
+		},
+		{
+			name: "projection of depth 2 via degree projection",
+			projections: []ProjectionSpec{
+				{Name: "deg", When: Condition{Inbound: EdgeCondition{Edge: "depends-on"}}},
+				{Name: "via_deg", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"deg": testEq(ProjectionTrue)}}}},
+				{Name: "wrap_via_deg", When: Condition{Attr: map[string]AttrCondition{"via_deg": testEq(ProjectionTrue)}}},
+			},
+			target: &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{"deg": testEq(ProjectionTrue)}}},
+		},
+		{
+			name: "projection exceeding depth 2 via chained projections",
+			projections: []ProjectionSpec{
+				{Name: "p1", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"status": testEq(StatusAccepted)}}}},
+				{Name: "p2", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p1": testEq(ProjectionTrue)}}}},
+				{Name: "p3", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p2": testEq(ProjectionTrue)}}}},
+			},
+			wantErr: `projection "p3"`,
+		},
+		{
+			name: "projection exceeding depth 2 with forward reference order",
+			projections: []ProjectionSpec{
+				{Name: "p3", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p2": testEq(ProjectionTrue)}}}},
+				{Name: "p2", When: Condition{ViaInbound: &ViaCondition{Edge: "supersedes", Attr: map[string]AttrCondition{"p1": testEq(ProjectionTrue)}}}},
+				{Name: "p1", When: Condition{NotInbound: "supersedes"}},
+			},
+			wantErr: `projection "p3"`,
+		},
+		{
+			name: "rule exceeding depth 2 via depth-2 projection",
+			projections: []ProjectionSpec{
+				{Name: "p1", When: Condition{Inbound: EdgeCondition{Edge: "depends-on"}}},
+				{Name: "p2", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p1": testEq(ProjectionTrue)}}}},
+			},
+			rules: []Rule{
+				{
+					Name:     "too_deep_rule",
+					Severity: model.SeverityError,
+					When:     Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p2": testEq(ProjectionTrue)}}},
+					Message:  "too deep",
+				},
+			},
+			wantErr: `rule "too_deep_rule"`,
+		},
+		{
+			name: "rule exceeding depth 2 via_inbound nested inside not",
+			projections: []ProjectionSpec{
+				{Name: "p1", When: Condition{ViaInbound: &ViaCondition{Edge: "supersedes", Attr: map[string]AttrCondition{"status": testEq(StatusAccepted)}}}},
+				{Name: "p2", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"p1": testEq(ProjectionTrue)}}}},
+			},
+			rules: []Rule{
+				{
+					Name:     "nested_deep",
+					Severity: model.SeverityWarn,
+					When:     Condition{Not: &Condition{ViaInbound: &ViaCondition{Edge: "supersedes", Attr: map[string]AttrCondition{"p2": testEq(ProjectionTrue)}}}},
+					Message:  "too deep",
+				},
+			},
+			wantErr: `rule "nested_deep"`,
+		},
+		{
+			name: "edge target reading depth-1 projection with via",
+			projections: []ProjectionSpec{
+				{Name: "has_dep", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"status": testEq(StatusAccepted)}}}},
+			},
+			target:  &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{"has_dep": testEq(ProjectionTrue)}}},
+			wantErr: `edge "depends-on" target`,
+		},
+		{
+			name: "edge target reading projection that transitively uses via",
+			projections: []ProjectionSpec{
+				{Name: "inner_via", When: Condition{ViaInbound: &ViaCondition{Edge: "supersedes", Attr: map[string]AttrCondition{"status": testEq(StatusAccepted)}}}},
+				{Name: "outer", When: Condition{Attr: map[string]AttrCondition{"inner_via": testEq(ProjectionTrue)}}},
+			},
+			target:  &TargetCondition{Condition: Condition{Not: &Condition{Attr: map[string]AttrCondition{"outer": testEq(ProjectionTrue)}}}},
+			wantErr: `edge "depends-on" target`,
+		},
+		{
+			name: "edge target reading depth-2 projection",
+			projections: []ProjectionSpec{
+				{Name: "deg", When: Condition{NotInbound: "supersedes"}},
+				{Name: "d2", When: Condition{Via: &ViaCondition{Edge: "depends-on", Attr: map[string]AttrCondition{"deg": testEq(ProjectionTrue)}}}},
+			},
+			target:  &TargetCondition{Condition: Condition{Attr: map[string]AttrCondition{"d2": testEq(ProjectionTrue)}}},
+			wantErr: `edge "depends-on" target`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := ADRPreset()
+			cfg.Projections = tt.projections
+			cfg.Binding = ""
+			cfg.Rules = tt.rules
+			if tt.target != nil {
+				testTarget(&cfg, tt.target)
+			}
+
+			err := cfg.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate = %v, want no error", err)
+				}
+				return
+			}
+			if !errors.Is(err, model.ErrInvalidConfig) {
+				t.Fatalf("Validate = %v, want model.ErrInvalidConfig", err)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Validate = %v, want it to mention %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateRuleLint(t *testing.T) {
+	tests := []struct {
+		name    string
+		lint    *RuleLint
+		wantErr bool
+	}{
+		{name: "nil lint block"},
+		{name: "empty allow list", lint: &RuleLint{Allow: []string{}}},
+		{name: "subsumed token", lint: &RuleLint{Allow: []string{LintAllowSubsumed}}},
+		{name: "shadowed token", lint: &RuleLint{Allow: []string{LintAllowShadowed}}},
+		{name: "both allowed tokens", lint: &RuleLint{Allow: []string{LintAllowSubsumed, LintAllowShadowed}}},
+		{name: "wrong case token", lint: &RuleLint{Allow: []string{"Subsumed"}}, wantErr: true},
+		{name: "finding name instead of token", lint: &RuleLint{Allow: []string{"subsumed_rule"}}, wantErr: true},
+		{name: "unknown token", lint: &RuleLint{Allow: []string{"unused_edge"}}, wantErr: true},
+		{name: "empty token", lint: &RuleLint{Allow: []string{""}}, wantErr: true},
+		{name: "valid token mixed with unknown token", lint: &RuleLint{Allow: []string{LintAllowSubsumed, "other"}}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := ADRPreset()
+			cfg.Rules[0].Lint = tt.lint
+
+			err := cfg.Validate()
+			if tt.wantErr {
+				if !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("Validate = %v, want model.ErrInvalidConfig", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate = %v, want no error", err)
+			}
+		})
+	}
+}
+
+func TestValidateSupersedeNote(t *testing.T) {
+	tests := []struct {
+		name    string
+		note    string
+		wantErr bool
+	}{
+		{name: "empty disables note"},
+		{name: "plain text without braces", note: "Status in frontmatter is authoritative."},
+		{name: "id placeholder only", note: "Superseded by {id}."},
+		{name: "date placeholder only", note: "Superseded on {date}."},
+		{name: "both placeholders", note: "Superseded by {id} on {date}."},
+		{name: "repeated placeholders with UTF-8", note: "※ {date} に {id} ({id}) で置換されました。"},
+		{name: "unknown title placeholder", note: "Superseded by {title}", wantErr: true},
+		{name: "unknown reason placeholder", note: "Reason: {reason}", wantErr: true},
+		{name: "uppercase placeholder", note: "Superseded by {ID}", wantErr: true},
+		{name: "empty braces", note: "Superseded by {}", wantErr: true},
+		{name: "spaces inside braces", note: "Superseded by { id }", wantErr: true},
+		{name: "double braces", note: "Superseded by {{id}}", wantErr: true},
+		{name: "unclosed brace", note: "Superseded by {id", wantErr: true},
+		{name: "unmatched closing brace", note: "Superseded by id}", wantErr: true},
+		{name: "stray closing brace after valid placeholder", note: "Superseded by {id} }", wantErr: true},
+		{name: "nested braces", note: "Superseded by {id{date}}", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := ADRPreset()
+			cfg.SupersedeNote = tt.note
+
+			err := cfg.Validate()
+			if tt.wantErr {
+				if !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("Validate = %v, want model.ErrInvalidConfig", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate = %v, want no error", err)
 			}
 		})
 	}

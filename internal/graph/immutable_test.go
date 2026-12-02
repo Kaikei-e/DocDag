@@ -529,3 +529,220 @@ func TestCheckImmutable(t *testing.T) {
 		}
 	})
 }
+
+func testSpecImmutableConfig(dir string) config.Config {
+	cfg := config.SpecPreset()
+	dirs := make(map[string]string, len(cfg.Kinds))
+	for name, spec := range cfg.Kinds {
+		dirs[name] = filepath.Join(dir, filepath.FromSlash(spec.Dir))
+	}
+	return cfg.Reroot(dirs)
+}
+
+func TestCheckImmutableSpecPreset(t *testing.T) {
+	const (
+		conformPath = "spec/conform/uz-v-001.md"
+		conformDoc  = "---\nid: conform/uz-v-001\ntitle: Verify evidence on every claim\ntest: tests/uz_v_001_test.go\nenforces:\n  - UZ-V-001\n---\n\n# Conformance check\n\nAsserts every claim carries evidence.\n"
+		measurePath = "spec/measures/uz-v-001-2026-01-01.md"
+		measureDoc  = "---\nid: interp/UZ-V-001@2026-01-01\ntitle: Baseline run\ndate: 2026-01-01\nmeasures:\n  - UZ-V-001\n---\n\n# Baseline\n\nAgreement 0.96 across 100 samples.\n"
+	)
+	corpus := map[string]string{
+		conformPath: conformDoc,
+		measurePath: measureDoc,
+	}
+
+	t.Run("untouched statusless conform and measure records pass", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("findings = %+v, want none", got)
+		}
+	})
+
+	t.Run("editing statusless conform body reports immutable_violation", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		testWriteFiles(t, dir, map[string]string{
+			conformPath: strings.Replace(conformDoc, "Asserts every claim", "Skips optional claims", 1),
+		})
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		f := testAssertSingleFinding(t, got, model.RuleImmutableViolation, model.SeverityError, "conform/uz-v-001")
+		if !strings.Contains(f.Detail, "body") {
+			t.Errorf("detail = %q, want it to name the body", f.Detail)
+		}
+	})
+
+	t.Run("editing statusless conform frontmatter reports immutable_violation", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		testWriteFiles(t, dir, map[string]string{
+			conformPath: strings.Replace(conformDoc, "tests/uz_v_001_test.go", "tests/other_test.go", 1),
+		})
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		f := testAssertSingleFinding(t, got, model.RuleImmutableViolation, model.SeverityError, "conform/uz-v-001")
+		if !strings.Contains(f.Detail, "test") {
+			t.Errorf("detail = %q, want it to name test key", f.Detail)
+		}
+	})
+
+	t.Run("deleting statusless conform record reports immutable_violation", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(conformPath))); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		f := testAssertSingleFinding(t, got, model.RuleImmutableViolation, model.SeverityError, "conform/uz-v-001")
+		if !strings.Contains(f.Detail, "deleted") {
+			t.Errorf("detail = %q, want it to say deleted", f.Detail)
+		}
+	})
+
+	t.Run("editing statusless measure body reports immutable_violation", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		testWriteFiles(t, dir, map[string]string{
+			measurePath: strings.Replace(measureDoc, "Agreement 0.96", "Agreement 0.99", 1),
+		})
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		f := testAssertSingleFinding(t, got, model.RuleImmutableViolation, model.SeverityError, "interp/UZ-V-001@2026-01-01")
+		if !strings.Contains(f.Detail, "body") {
+			t.Errorf("detail = %q, want it to name the body", f.Detail)
+		}
+	})
+
+	t.Run("deleting statusless measure record reports immutable_violation", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(measurePath))); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		f := testAssertSingleFinding(t, got, model.RuleImmutableViolation, model.SeverityError, "interp/UZ-V-001@2026-01-01")
+		if !strings.Contains(f.Detail, "deleted") {
+			t.Errorf("detail = %q, want it to say deleted", f.Detail)
+		}
+	})
+
+	t.Run("adding new conform and measure records passes", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		newConform := "---\nid: conform/uz-v-002\ntitle: New check\ntest: tests/uz_v_002_test.go\n---\n\n# New check\n"
+		newMeasure := "---\nid: interp/UZ-V-001@2026-02-01\ntitle: Follow-up run\ndate: 2026-02-01\n---\n\n# Follow-up\n"
+		testWriteFiles(t, dir, map[string]string{
+			"spec/conform/uz-v-002.md":             newConform,
+			"spec/measures/uz-v-001-2026-02-01.md": newMeasure,
+		})
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("untracked additions findings = %+v, want none", got)
+		}
+
+		// Staged additions against the base commit must pass too.
+		testGit(t, dir, "add", "spec/conform/uz-v-002.md", "spec/measures/uz-v-001-2026-02-01.md")
+		got, err = CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable staged: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("staged additions findings = %+v, want none", got)
+		}
+	})
+
+	t.Run("appending to a statusless conform record is allowed", func(t *testing.T) {
+		dir, repo := testImmutableRepo(t, corpus)
+		testWriteFiles(t, dir, map[string]string{
+			conformPath: conformDoc + "\n## Notes\n\nObserved on nightly CI.\n",
+		})
+
+		got, err := CheckImmutable(repo, testSpecImmutableConfig(dir), "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("findings = %+v, want none", got)
+		}
+	})
+
+	t.Run("kind with status_values still allows edits while proposed and freezes closed statuses using its vocabulary", func(t *testing.T) {
+		const (
+			proposedPath   = "spec/clauses/UZ-V-001.md"
+			proposedDoc    = "---\ntitle: Draft clause\nstatus: proposed\nmodality: MUST\n---\n\n# Draft\n\nInitial wording.\n"
+			acceptedPath   = "spec/clauses/UZ-V-002.md"
+			acceptedDoc    = "---\ntitle: Accepted clause\nstatus: accepted\nmodality: MUST\n---\n\n# Accepted\n\nCommitted wording.\n"
+			supersededPath = "spec/clauses/UZ-V-003.md"
+			supersededDoc  = "---\ntitle: Superseded clause\nstatus: superseded by UZ-V-002\nmodality: MUST\n---\n\n# Old\n\nReplaced wording.\n"
+		)
+		dir, repo := testImmutableRepo(t, map[string]string{
+			proposedPath:   proposedDoc,
+			acceptedPath:   acceptedDoc,
+			supersededPath: supersededDoc,
+		})
+
+		cfg := testSpecImmutableConfig(dir)
+		clause := cfg.Kinds[config.KindClause]
+		clause.AppendOnly = true
+		cfg.Kinds[config.KindClause] = clause
+		// Derived edge on status exercises kind-level status canonicalisation while top-level StatusValues is empty.
+		cfg.DerivedEdges = []config.DerivedEdgeSpec{{
+			Field:     config.DefaultStatusField,
+			Pattern:   `(?i)^superseded[- ]by\s+(.+)$`,
+			Edge:      config.EdgeSupersedes.String(),
+			Direction: config.DirectionReverse,
+		}}
+
+		// Editing proposed is allowed.
+		testWriteFiles(t, dir, map[string]string{
+			proposedPath: strings.Replace(proposedDoc, "Initial wording.", "Revised wording.", 1),
+		})
+		got, err := CheckImmutable(repo, cfg, "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable proposed edit: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("proposed edit findings = %+v, want none", got)
+		}
+
+		// Editing accepted and derived-superseded both fail.
+		testWriteFiles(t, dir, map[string]string{
+			acceptedPath:   strings.Replace(acceptedDoc, "Committed wording.", "Rewritten wording.", 1),
+			supersededPath: strings.Replace(supersededDoc, "Replaced wording.", "Altered wording.", 1),
+		})
+		got, err = CheckImmutable(repo, cfg, "HEAD", dir)
+		if err != nil {
+			t.Fatalf("CheckImmutable closed edits: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("findings = %+v, want 2 violations (UZ-V-002 and UZ-V-003)", got)
+		}
+		wantIDs := []model.ID{"UZ-V-002", "UZ-V-003"}
+		gotIDs := []model.ID{got[0].ID, got[1].ID}
+		for i := range wantIDs {
+			if gotIDs[i] != wantIDs[i] || got[i].Rule != model.RuleImmutableViolation {
+				t.Errorf("finding[%d] = %+v, want immutable_violation on %s", i, got[i], wantIDs[i])
+			}
+		}
+	})
+}

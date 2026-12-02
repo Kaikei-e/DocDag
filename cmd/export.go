@@ -75,14 +75,15 @@ func runExport(cmd *cobra.Command, _ []string) error {
 		opts.Edges = append(opts.Edges, model.EdgeType(name))
 	}
 
+	header := render.Header{PresetVersion: cfg.PresetVersion, At: c.at}
 	if target == "" || target == "-" {
-		return writeGraph(cmd.OutOrStdout(), format, g, opts)
+		return writeGraph(cmd.OutOrStdout(), format, g, opts, header)
 	}
 	file, err := os.Create(target)
 	if err != nil {
 		return ioErr(fmt.Errorf("create %s: %w", target, err))
 	}
-	if err := writeGraph(file, format, g, opts); err != nil {
+	if err := writeGraph(file, format, g, opts, header); err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -92,13 +93,13 @@ func runExport(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func writeGraph(out io.Writer, format string, g *model.Graph, opts render.Options) error {
+func writeGraph(out io.Writer, format string, g *model.Graph, opts render.Options, header render.Header) error {
 	var err error
 	switch format {
 	case formatDOT:
 		err = render.DOT(out, g, opts)
 	case formatJSON:
-		err = render.NodeLinkJSON(out, g, opts)
+		err = render.NodeLinkJSONWithHeader(out, g, opts, header)
 	default:
 		err = render.Mermaid(out, g, opts)
 	}

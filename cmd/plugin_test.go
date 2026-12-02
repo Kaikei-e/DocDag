@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -108,7 +109,7 @@ func TestPluginHookRunsTheScriptAfterAnEditOrAWrite(t *testing.T) {
 		t.Fatalf("PreToolUse = %+v, want one matcher group", hooks.Hooks.PreToolUse)
 	}
 	preGroup := hooks.Hooks.PreToolUse[0]
-	for _, tool := range []string{"Read", "Glob", "Grep"} {
+	for _, tool := range []string{"Read", "Glob", "Grep", "Bash"} {
 		if !strings.Contains(preGroup.Matcher, tool) {
 			t.Errorf("PreToolUse matcher = %q, want it to match %s", preGroup.Matcher, tool)
 		}
@@ -164,9 +165,6 @@ func TestPluginHookIgnoresPathsOutsideTheDocumentsDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
 	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
-	}
 	script := filepath.Join(repoRoot(t), "scripts", "docdag-validate.sh")
 	if info, err := os.Stat(script); err != nil {
 		t.Fatalf("hook script: %v", err)
@@ -197,91 +195,67 @@ func TestPluginHookIgnoresPathsOutsideTheDocumentsDirectory(t *testing.T) {
 
 // TestPluginHookLintsAConfigurationEdit covers the hook's other branch: what
 // breaks when docdag.yaml changes is the rules, so the edit is linted rather
-// than validated. The stub stands in for the binary, so the test is about the
-// branch rather than about what lint happens to report today.
+// than validated.
 func TestPluginHookLintsAConfigurationEdit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
 	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
-	}
-	project := t.TempDir()
-	bin := filepath.Join(project, "bin")
-	if err := os.MkdirAll(bin, 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", bin, err)
-	}
-	report := "docdag.yaml:3: WARN tautological_rule everything: constrains nothing"
-	stub := "#!/bin/sh\ncase \"$1\" in lint) echo \"" + report + "\"; exit 2 ;; esac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "docdag"), []byte(stub), 0o750); err != nil {
-		t.Fatalf("write the stub: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "docdag.yaml"), []byte("preset: adr\n"), 0o600); err != nil {
-		t.Fatalf("write the configuration: %v", err)
-	}
+	bin := buildTestDocdag(t)
+	cfg := `preset: adr
+rules:
+  - name: everything
+    severity: warn
+    when: {}
+    message: constrains nothing
+`
+	project := writeDocs(t, map[string]string{
+		"docdag.yaml":            cfg,
+		"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+	})
 
 	cmd := exec.Command("sh", filepath.Join(repoRoot(t), "scripts", "docdag-validate.sh"))
 	cmd.Stdin = strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"` + filepath.Join(project, "docdag.yaml") + `"}}`)
 	cmd.Dir = project
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
 		t.Fatalf("hook exited %v, want 2 so the report reaches the agent (output %q)", err, out)
 	}
-	if !strings.Contains(string(out), report) {
+	if !strings.Contains(string(out), "WARN tautological_rule everything") {
 		t.Errorf("hook wrote %q, want the lint report", out)
 	}
 }
 
-// TestPluginHookLintsTheConfigurationThatWasEdited pins the invocation rather
-// than the report: a nested docdag.yaml is a different configuration from the
-// project root's, and linting the wrong one reports findings about lines
-// nobody touched.
+// TestPluginHookLintsTheConfigurationThatWasEdited checks that editing a nested
+// docdag.yaml lints that file rather than the project root's configuration.
 func TestPluginHookLintsTheConfigurationThatWasEdited(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
 	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
-	}
-	project := t.TempDir()
-	bin := filepath.Join(project, "bin")
-	if err := os.MkdirAll(bin, 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", bin, err)
-	}
+	bin := buildTestDocdag(t)
+	rootWarning := `preset: adr
+rules:
+  - name: root_only_warning
+    severity: warn
+    when: {}
+    message: fires on every document
+`
+	project := writeDocs(t, map[string]string{
+		"docdag.yaml":                      rootWarning,
+		"docs/adr/0001-root.md":            "---\ntitle: Root\nstatus: accepted\ndate: 2025-01-01\n---\n\n# Root\n",
+		"standard/docdag.yaml":             "preset: adr\n",
+		"standard/docs/adr/0001-nested.md": "---\ntitle: Nested\nstatus: accepted\ndate: 2025-01-01\n---\n\n# Nested\n",
+	})
 	nested := filepath.Join(project, "standard", "docdag.yaml")
-	if err := os.MkdirAll(filepath.Dir(nested), 0o750); err != nil {
-		t.Fatalf("mkdir for %s: %v", nested, err)
-	}
-	for _, path := range []string{filepath.Join(project, "docdag.yaml"), nested} {
-		if err := os.WriteFile(path, []byte("preset: adr\n"), 0o600); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-	}
-	// The stub records what it was asked, so the assertion is about the
-	// command line rather than about what lint reports today.
-	args := filepath.Join(project, "args")
-	stub := "#!/bin/sh\ncase \"$1\" in lint) printf '%s\\n' \"$*\" > " + args + "; exit 0 ;; esac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "docdag"), []byte(stub), 0o750); err != nil {
-		t.Fatalf("write the stub: %v", err)
-	}
 
 	cmd := exec.Command("sh", filepath.Join(repoRoot(t), "scripts", "docdag-validate.sh"))
 	cmd.Stdin = strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"` + nested + `"}}`)
 	cmd.Dir = project
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("hook: %v (output %q)", err, out)
-	}
-
-	recorded, err := os.ReadFile(args)
-	if err != nil {
-		t.Fatalf("read the recorded arguments: %v", err)
-	}
-	if want := "lint --config " + nested; strings.TrimSpace(string(recorded)) != want {
-		t.Errorf("docdag ran %q, want %q: the edited file is the configuration to lint", strings.TrimSpace(string(recorded)), want)
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("editing clean nested docdag.yaml: err=%v output=%q, want silent exit 0 (must not lint root docdag.yaml)", err, out)
 	}
 }
 
@@ -292,35 +266,24 @@ func TestPluginHookReportsAConfigurationItCannotRead(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
 	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
-	}
-	project := t.TempDir()
-	bin := filepath.Join(project, "bin")
-	if err := os.MkdirAll(bin, 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", bin, err)
-	}
-	stub := "#!/bin/sh\ncase \"$1\" in lint) echo \"bad configuration\" >&2; exit 3 ;; esac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "docdag"), []byte(stub), 0o750); err != nil {
-		t.Fatalf("write the stub: %v", err)
-	}
-	config := filepath.Join(project, "docdag.yaml")
-	if err := os.WriteFile(config, []byte("edges: 3\n"), 0o600); err != nil {
-		t.Fatalf("write the configuration: %v", err)
-	}
+	bin := buildTestDocdag(t)
+	project := writeDocs(t, map[string]string{
+		"docdag.yaml": "edges: 3\n",
+	})
+	cfgPath := filepath.Join(project, "docdag.yaml")
 
 	cmd := exec.Command("sh", filepath.Join(repoRoot(t), "scripts", "docdag-validate.sh"))
-	cmd.Stdin = strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"` + config + `"}}`)
+	cmd.Stdin = strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"` + cfgPath + `"}}`)
 	cmd.Dir = project
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
 		t.Fatalf("hook err = %v, want exit code 2 (output %q)", err, out)
 	}
-	if !strings.Contains(string(out), "bad configuration") {
-		t.Errorf("hook wrote %q, want stderr from docdag", out)
+	if !strings.Contains(string(out), "decode configuration") {
+		t.Errorf("hook wrote %q, want configuration decode error from docdag", out)
 	}
 }
 
@@ -328,26 +291,12 @@ func TestPluginHookFailsClosedOnUnexpectedValidateExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
 	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
-	}
-	project := t.TempDir()
-	bin := filepath.Join(project, "bin")
-	if err := os.MkdirAll(bin, 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", bin, err)
-	}
-	stub := "#!/bin/sh\ncase \"$1\" in validate) echo \"cannot read corpus\" >&2; exit 3 ;; esac\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "docdag"), []byte(stub), 0o750); err != nil {
-		t.Fatalf("write the stub: %v", err)
-	}
-	docs := filepath.Join(project, "docs", "adr")
-	if err := os.MkdirAll(docs, 0o750); err != nil {
-		t.Fatalf("mkdir %s: %v", docs, err)
-	}
-	doc := filepath.Join(docs, "0001-test.md")
-	if err := os.WriteFile(doc, []byte("# Test\n"), 0o600); err != nil {
-		t.Fatalf("write doc: %v", err)
-	}
+	bin := buildTestDocdag(t)
+	project := writeDocs(t, map[string]string{
+		"docdag.yaml":           "unknown_key: true\n",
+		"docs/adr/0001-test.md": "# Test\n",
+	})
+	doc := filepath.Join(project, "docs", "adr", "0001-test.md")
 
 	cmd := exec.Command("sh", filepath.Join(repoRoot(t), "scripts", "docdag-validate.sh"))
 	cmd.Stdin = strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"` + doc + `"}}`)
@@ -359,8 +308,8 @@ func TestPluginHookFailsClosedOnUnexpectedValidateExit(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
 		t.Fatalf("hook err = %v, want exit 2 (output %q)", err, out)
 	}
-	if !strings.Contains(string(out), "cannot read corpus") {
-		t.Errorf("hook wrote %q, want stderr from docdag", out)
+	if !strings.Contains(string(out), "unknown_key") {
+		t.Errorf("hook wrote %q, want configuration diagnostic from docdag", out)
 	}
 }
 
@@ -413,17 +362,32 @@ func TestPluginSessionStartHookBehaviours(t *testing.T) {
 		t.Errorf("hook script mode = %v, want it executable", info.Mode().Perm())
 	}
 
+	bin := buildTestDocdag(t)
+	envWithBin := func(project string) []string {
+		return append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+
 	t.Run("silent when project has no corpus", func(t *testing.T) {
 		project := t.TempDir()
-		cmd := exec.Command("sh", script)
-		cmd.Dir = project
-		cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("hook failed: %v (output %q)", err, out)
-		}
-		if len(out) != 0 {
-			t.Errorf("output = %q, want silence without a corpus", out)
+		for _, tc := range []struct {
+			name string
+			env  []string
+		}{
+			{name: "with docdag on PATH", env: envWithBin(project)},
+			{name: "without docdag on PATH", env: []string{"CLAUDE_PROJECT_DIR=" + project, "PATH=/nonexistent"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := exec.Command("sh", script)
+				cmd.Dir = project
+				cmd.Env = tc.env
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("hook failed: %v (output %q)", err, out)
+				}
+				if len(out) != 0 {
+					t.Errorf("output = %q, want silence without a corpus", out)
+				}
+			})
 		}
 	})
 
@@ -471,11 +435,6 @@ func TestPluginSessionStartHookBehaviours(t *testing.T) {
 		}
 	})
 
-	bin := buildTestDocdag(t)
-	envWithBin := func(project string) []string {
-		return append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	}
-
 	t.Run("passing corpus prints prime brief starting with validate OK", func(t *testing.T) {
 		project := writeDocs(t, map[string]string{
 			"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
@@ -519,7 +478,7 @@ func TestPluginSessionStartHookBehaviours(t *testing.T) {
 		}
 	})
 
-	t.Run("older docdag without prime falls back to validate summary", func(t *testing.T) {
+	t.Run("older docdag without hook prints upgrade hint to stderr and exits 0", func(t *testing.T) {
 		project := writeDocs(t, map[string]string{
 			"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
 		})
@@ -527,20 +486,26 @@ func TestPluginSessionStartHookBehaviours(t *testing.T) {
 		if err := os.MkdirAll(oldBin, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		stub := "#!/bin/sh\ncase \"$1\" in\n  prime) echo 'Error: unknown command \"prime\" for \"docdag\"' >&2; exit 2 ;;\n  validate) echo 'OK: 1 docs, 0 typed edges, no cycles'; exit 0 ;;\nesac\nexit 0\n"
+		stub := "#!/bin/sh\necho 'Available Commands:'\necho '  validate    Run checks'\nexit 0\n"
 		if err := os.WriteFile(filepath.Join(oldBin, "docdag"), []byte(stub), 0o750); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("sh", script)
 		cmd.Dir = project
 		cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+oldBin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("hook failed: %v", err)
+		var stdout, stderr strings.Builder
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("hook failed: %v (stderr=%q)", err, stderr.String())
 		}
-		assertLines(t, "fallback validate", lines(string(out)), []string{
-			"docdag validate: OK: 1 docs, 0 typed edges, no cycles",
-		})
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+		errLines := lines(stderr.String())
+		if len(errLines) != 1 || !strings.Contains(errLines[0], "upgrade") {
+			t.Errorf("stderr = %q, want one-line upgrade hint", stderr.String())
+		}
 	})
 
 	t.Run("unexpected exit prints exited N and first line of stderr and exits 0", func(t *testing.T) {
@@ -565,9 +530,6 @@ func TestPluginSessionStartHookBehaviours(t *testing.T) {
 func TestPluginPostToolUseHookBehaviours(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
-	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
 	}
 	script := filepath.Join(repoRoot(t), "scripts", "docdag-validate.sh")
 	bin := buildTestDocdag(t)
@@ -792,9 +754,6 @@ func TestPluginPreReadHookAdvisesWithoutBlocking(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
 	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hook reads its payload with jq")
-	}
 	script := filepath.Join(repoRoot(t), "scripts", "docdag-pre-read.sh")
 	if info, err := os.Stat(script); err != nil {
 		t.Fatalf("hook script: %v", err)
@@ -855,10 +814,74 @@ func TestPluginPreReadHookAdvisesWithoutBlocking(t *testing.T) {
 			`{"tool_name":"Read","tool_input":{"file_path":"` + filepath.Join(project, "README.md") + `"}}`,
 			`{"tool_name":"Read","tool_input":{"file_path":"` + filepath.Join(project, "docs", "adr", "README.md") + `"}}`,
 			`{"tool_name":"Grep","tool_input":{"pattern":"foo"}}`,
+			`{"tool_name":"Bash","tool_input":{"command":"docdag context docs/adr/0001-first.md"}}`,
+			`{"tool_name":"Bash","tool_input":{"command":"git diff docs/adr/0001-first.md"}}`,
+			`{"tool_name":"Bash","tool_input":{"command":"grep foo README.md"}}`,
 		} {
 			if out := runPre(t, payload); out != "" {
 				t.Errorf("payload %s produced %q, want silence", payload, out)
 			}
+		}
+	})
+
+	t.Run("managed Bash grep/sed emits non-blocking additionalContext by default", func(t *testing.T) {
+		out := runPre(t, `{"tool_name":"Bash","tool_input":{"command":"grep foo docs/adr/0001-first.md"}}`)
+		if strings.Contains(out, "permissionDecision") {
+			t.Errorf("output = %q, must omit permissionDecision by default", out)
+		}
+		resp := decodeJSON[struct {
+			HookSpecificOutput struct {
+				HookEventName     string `json:"hookEventName"`
+				AdditionalContext string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}](t, out)
+		if resp.HookSpecificOutput.HookEventName != "PreToolUse" {
+			t.Errorf("hookEventName = %q, want PreToolUse", resp.HookSpecificOutput.HookEventName)
+		}
+		for _, want := range []string{"docdag context", "--section Consequences"} {
+			if !strings.Contains(resp.HookSpecificOutput.AdditionalContext, want) {
+				t.Errorf("additionalContext = %q, want %q", resp.HookSpecificOutput.AdditionalContext, want)
+			}
+		}
+	})
+
+	t.Run("DOCDAG_HOOK_STRICT=1 denies managed Bash shell reads while keeping Read advisory", func(t *testing.T) {
+		strictEnv := append(slices.Clone(env), "DOCDAG_HOOK_STRICT=1")
+		runStrict := func(payload string) string {
+			cmd := exec.Command("sh", script)
+			cmd.Stdin = strings.NewReader(payload)
+			cmd.Dir = project
+			cmd.Env = strictEnv
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("strict hook failed on %s: %v (output=%q)", payload, err, out)
+			}
+			return string(out)
+		}
+
+		bashOut := runStrict(`{"tool_name":"Bash","tool_input":{"command":"sed -n '1,20p' docs/adr/0001-first.md"}}`)
+		deny := decodeJSON[struct {
+			HookSpecificOutput struct {
+				HookEventName            string `json:"hookEventName"`
+				PermissionDecision       string `json:"permissionDecision"`
+				PermissionDecisionReason string `json:"permissionDecisionReason"`
+			} `json:"hookSpecificOutput"`
+		}](t, bashOut)
+		if deny.HookSpecificOutput.PermissionDecision != "deny" {
+			t.Errorf("permissionDecision = %q, want deny (output=%q)", deny.HookSpecificOutput.PermissionDecision, bashOut)
+		}
+		if !strings.Contains(deny.HookSpecificOutput.PermissionDecisionReason, "docdag query --binding") {
+			t.Errorf("permissionDecisionReason = %q, want docdag query guidance", deny.HookSpecificOutput.PermissionDecisionReason)
+		}
+
+		// Read stays non-blocking even in strict mode so full-file reads after context still work.
+		doc := filepath.Join(project, "docs", "adr", "0001-first.md")
+		readOut := runStrict(`{"tool_name":"Read","tool_input":{"file_path":"` + doc + `"}}`)
+		if strings.Contains(readOut, "permissionDecision") {
+			t.Errorf("Read under strict mode emitted permissionDecision: %q", readOut)
+		}
+		if !strings.Contains(readOut, "docdag context") {
+			t.Errorf("Read under strict mode = %q, want advisory docdag context hint", readOut)
 		}
 	})
 }
@@ -914,6 +937,9 @@ func TestAntigravityPluginManifestHooksAndRules(t *testing.T) {
 	if len(hook.SessionStart) != 1 || len(hook.PostToolUse) != 2 || len(hook.PostInvocation) != 1 {
 		t.Fatalf("unexpected agy hook counts: %+v", hook)
 	}
+	if !strings.Contains(hook.PostToolUse[1].Matcher, "run_command") {
+		t.Errorf("PostToolUse read matcher = %q, want run_command included", hook.PostToolUse[1].Matcher)
+	}
 	for _, rel := range []string{
 		hook.SessionStart[0].Command,
 		hook.PostToolUse[0].Hooks[0].Command,
@@ -935,9 +961,6 @@ func TestAntigravityPluginManifestHooksAndRules(t *testing.T) {
 func TestAntigravityHooksRoundTrip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook is a POSIX shell script")
-	}
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("the hooks read payloads with jq")
 	}
 
 	bin := buildTestDocdag(t)
@@ -1005,8 +1028,9 @@ func TestAntigravityHooksRoundTrip(t *testing.T) {
 		}
 	})
 
-	t.Run("PostToolUse read hint fires once per conversation", func(t *testing.T) {
+	t.Run("PostToolUse read and run_command hints deduplicate per target", func(t *testing.T) {
 		first := filepath.Join(project, "docs", "adr", "0001-first.md")
+		second := filepath.Join(project, "docs", "adr", "0002-bad.md")
 		payload := `{"conversationId":"conv-read-1","cwd":"` + project + `","toolCall":{"name":"read_file","args":{"Path":"` + first + `"}}}`
 		if out := strings.TrimSpace(runAgy(t, postToolScript, payload)); out != "{}" {
 			t.Errorf("PostToolUse stdout = %q, want {}", out)
@@ -1016,10 +1040,138 @@ func TestAntigravityHooksRoundTrip(t *testing.T) {
 		if len(resp.InjectSteps) != 1 || !strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "docdag context") {
 			t.Fatalf("first read PostInvocation = %q, want docdag context hint", invOut)
 		}
-		// Second read in the same conversation must be deduplicated.
+		// Second read of the same file in the same conversation must be deduplicated.
 		_ = runAgy(t, postToolScript, payload)
 		if again := strings.TrimSpace(runAgy(t, postInvScript, `{"conversationId":"conv-read-1"}`)); again != "{}" {
 			t.Errorf("second read PostInvocation = %q, want {} (deduplicated)", again)
 		}
+		// Reading a different managed file later in the same conversation still hints.
+		payload2 := `{"conversationId":"conv-read-1","cwd":"` + project + `","toolCall":{"name":"read_file","args":{"Path":"` + second + `"}}}`
+		_ = runAgy(t, postToolScript, payload2)
+		invOut2 := runAgy(t, postInvScript, `{"conversationId":"conv-read-1"}`)
+		resp2 := decodeJSON[injectResp](t, invOut2)
+		if len(resp2.InjectSteps) != 1 || !strings.Contains(resp2.InjectSteps[0].SystemMessage.SystemMessage, "0002-bad.md") {
+			t.Fatalf("second file PostInvocation = %q, want hint for 0002-bad.md", invOut2)
+		}
+		// Shell grep against a managed doc queues a tailored hint via run_command.
+		cmdPayload := `{"conversationId":"conv-read-1","cwd":"` + project + `","toolCall":{"name":"run_command","args":{"CommandLine":"grep foo docs/adr/0001-first.md"}}}`
+		_ = runAgy(t, postToolScript, cmdPayload)
+		cmdInv := runAgy(t, postInvScript, `{"conversationId":"conv-read-1"}`)
+		cmdResp := decodeJSON[injectResp](t, cmdInv)
+		if len(cmdResp.InjectSteps) != 1 || !strings.Contains(cmdResp.InjectSteps[0].SystemMessage.SystemMessage, "--section Consequences") {
+			t.Fatalf("run_command PostInvocation = %q, want --section Consequences hint", cmdInv)
+		}
+		// Safe docdag invocation produces no hint.
+		safePayload := `{"conversationId":"conv-read-1","cwd":"` + project + `","toolCall":{"name":"run_command","args":{"CommandLine":"docdag context docs/adr/0001-first.md"}}}`
+		_ = runAgy(t, postToolScript, safePayload)
+		if safeInv := strings.TrimSpace(runAgy(t, postInvScript, `{"conversationId":"conv-read-1"}`)); safeInv != "{}" {
+			t.Errorf("safe docdag command PostInvocation = %q, want {}", safeInv)
+		}
 	})
+}
+
+func TestPluginHookShimsDegradeGracefully(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook shims are POSIX shell scripts")
+	}
+	oldBin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(oldBin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	oldStub := "#!/bin/sh\necho 'Available Commands:'\necho '  prime       Print brief'\necho '  validate    Run checks'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(oldBin, "docdag"), []byte(oldStub), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	scripts := []struct {
+		name              string
+		missingWantStdout string
+		missingWantStderr string
+		oldWantStdout     string
+	}{
+		{
+			name:              "docdag-session-start.sh",
+			missingWantStdout: "docdag: not on PATH, enforcement is OFF\n",
+			oldWantStdout:     "",
+		},
+		{
+			name:              "docdag-pre-read.sh",
+			missingWantStdout: "",
+			oldWantStdout:     "",
+		},
+		{
+			name:              "docdag-validate.sh",
+			missingWantStdout: "",
+			missingWantStderr: "enforcement is OFF",
+			oldWantStdout:     "",
+		},
+		{
+			name:              "agy-session-start.sh",
+			missingWantStdout: `{"injectSteps":[{"systemMessage":{"systemMessage":"docdag: not on PATH, enforcement is OFF"}}]}`,
+			oldWantStdout:     "{}",
+		},
+		{
+			name:              "agy-post-tool.sh",
+			missingWantStdout: "{}",
+			oldWantStdout:     "{}",
+		},
+		{
+			name:              "agy-post-invocation.sh",
+			missingWantStdout: "{}",
+			oldWantStdout:     "{}",
+		},
+	}
+
+	project := writeDocs(t, map[string]string{
+		"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+	})
+
+	for _, sc := range scripts {
+		scriptPath := filepath.Join(repoRoot(t), "scripts", sc.name)
+
+		t.Run(sc.name+"/missing docdag", func(t *testing.T) {
+			cmd := exec.Command("sh", scriptPath)
+			cmd.Dir = project
+			cmd.Stdin = strings.NewReader(`{}`)
+			cmd.Env = []string{"CLAUDE_PROJECT_DIR=" + project, "PATH=/nonexistent"}
+			var stdout, stderr strings.Builder
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("shim exited non-zero: %v (stderr=%q)", err, stderr.String())
+			}
+			if sc.missingWantStdout != "" && strings.TrimSpace(stdout.String()) != strings.TrimSpace(sc.missingWantStdout) {
+				t.Errorf("stdout = %q, want %q", stdout.String(), sc.missingWantStdout)
+			}
+			if sc.missingWantStdout == "" && stdout.String() != "" {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if sc.missingWantStderr != "" && !strings.Contains(stderr.String(), sc.missingWantStderr) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), sc.missingWantStderr)
+			}
+			if sc.missingWantStderr == "" && stderr.String() != "" {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
+
+		t.Run(sc.name+"/old docdag without hook", func(t *testing.T) {
+			cmd := exec.Command("sh", scriptPath)
+			cmd.Dir = project
+			cmd.Stdin = strings.NewReader(`{}`)
+			cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+project, "PATH="+oldBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var stdout, stderr strings.Builder
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("shim exited non-zero: %v (stderr=%q)", err, stderr.String())
+			}
+			if strings.TrimSpace(stdout.String()) != sc.oldWantStdout {
+				t.Errorf("stdout = %q, want %q", stdout.String(), sc.oldWantStdout)
+			}
+			errLines := lines(stderr.String())
+			if len(errLines) != 1 || !strings.Contains(errLines[0], "upgrade") {
+				t.Errorf("stderr = %q, want one-line upgrade hint", stderr.String())
+			}
+		})
+	}
 }

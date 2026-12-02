@@ -14,13 +14,13 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Glob|Grep",
+        "matcher": "Read|Glob|Grep|Bash",
         "hooks": [
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/docdag-pre-read.sh",
             "timeout": 10,
-            "statusMessage": "Checking if path is DocDag-managed"
+            "statusMessage": "Checking if target is DocDag-managed"
           }
         ]
       }

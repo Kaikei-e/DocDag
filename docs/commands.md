@@ -12,13 +12,19 @@ share.
 and `export` replaces the format flag with its own `mermaid|dot|json`.
 
 Every read-only command takes the two time flags. `--as-of YYYY-MM-DD` (or `$DOCDAG_AS_OF`, which
-the flag beats) names the day the answer is about, and `--at <rev>` reads every managed document
-from a revision instead of from the working tree. They are independent, so writing both asks what
-the vault at that revision said was in force on that day. `export` takes `--at` alone — a drawing of
-the graph does not depend on the day — and `new` takes neither, because it writes. The defaults are
-the day HEAD was committed on for `validate` and `lint --corpus`, and the day the command runs for
-`query`, `resolve`, `context`, `stats` and `diff`;
-[configuration.md](configuration.md#the-day-a-command-answers-for) says why the two differ.
+the flag beats) names the day the answer is about, and `--at <rev>` reads the corpus snapshot at a
+revision instead of from the working tree: when `--config` is not passed, `--at <rev>` resolves
+`<rev>:docdag.yaml` (falling back to the working-tree configuration with a note on stderr if `<rev>`
+has no `docdag.yaml`, and failing closed with exit 3 if `<rev>:docdag.yaml` is invalid), evaluates
+document bodies, `sections:`, and `unmanaged_file` against `<rev>`'s checked-out tree rather than
+the working tree, and defaults `--as-of` on `validate --at <rev>` and `lint --corpus --at <rev>`
+to `<rev>`'s committer date rather than `HEAD`'s. The two flags are independent, so writing both
+asks what the vault at that revision said was in force on that day. `export` takes `--at` alone — a
+drawing of the graph does not depend on the day — and `new` takes neither, because it writes. The
+defaults are the day HEAD was committed on (or `<rev>`'s committer date under `--at <rev>`) for
+`validate` and `lint --corpus`, and the day the command runs for `query`, `resolve`, `context`,
+`stats` and `diff`; [configuration.md](configuration.md#the-day-a-command-answers-for) says why the
+two differ.
 
 Without `--dir`, DocDag looks in `docs/adr`, `doc/adr`, `docs/decisions`, `docs/ADR`, `adr` — the
 first that exists and holds a file named `NNNN.md` or `NNNN-kebab-title.md`, 3 to 6 digits.
@@ -29,16 +35,17 @@ first that exists and holds a file named `NNNN.md` or `NNNN-kebab-title.md`, 3 t
 | --- | --- | --- |
 | `docdag validate [--touching <path>]... [--if-managed] [--show-suppressed] [--immutable-since <rev>] [--as-of <day>] [--at <rev>] [--format text\|json\|github\|rdjson]` | one line per finding, each followed by an indented `fix:` where there is a remedy, then `OK: N docs, M typed edges, no cycles` when nothing errored — with `, as of <day>` where a kind declares a `period:` | exit 1 if any finding is an error, exit 3 if `--immutable-since` or `--at` is given outside a git repository or without `git` |
 | `docdag lint [--corpus] [--fixtures <dir>] [--all] [--since <rev>] [--strict] [--as-of <day>] [--at <rev>] [--format text\|json\|github\|rdjson]` | one line per lint finding, then the counts, or `OK: no lint findings` | exit 1 on any error (or on any warning with `--strict`), exit 2 on warnings alone, exit 3 if the configuration does not validate |
-| `docdag resolve <ref> [--as-of <day>] [--at <rev>] [--fields <list>]` | the current successor(s) of a reference, one per line, or the document itself when nothing supersedes it — stops at successors that are not binding (e.g. proposed) and reports them on stderr (or under `pending` in JSON) | exit 1 on an unknown reference or a supersedes cycle |
-| `docdag query <ref> [--ancestors\|--descendants] [--edge <type>] [--include-refs] [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>]` | the reachable set over typed edges, descendants by default; reference-layer hits are suffixed ` (reference)` | exit 1 unknown reference, exit 2 unknown edge type, invalid `--where`, or conflicting flags |
-| `docdag query --binding [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>]` | every document binding on the day asked about, with its `modality` beside it where the configuration declares one | exit 2 if invalid `--where` or combined with `--ancestors`, `--descendants`, `--edge` or `--include-refs` |
-| `docdag context <ref> [--depth N] [--edge <type>]... [--section <heading>] [--budget N] [--all] [--as-of <day>] [--at <rev>]` | the document (by ID or managed file path), what it resolves to, its neighbourhood (each quoting one section, with automatic fallback when `--section` is omitted) and any active `retracts:` entries touching it | exit 1 unknown reference, exit 2 unknown edge type |
-| `docdag prime [--if-present] [--hint <path>] [--as-of <day>] [--at <rev>] [--format text\|json]` | a compact, corpus-adaptive brief for coding agents (health, dirs/kinds, declared edges/fields/sections, and tailored commands), or with `--hint` a 1–2 line tip when `<path>` touches a managed directory | exit 0 even when validation reports errors (reported in output); exit 3 on invalid config or empty corpus (`--if-present` silences `ErrNoDocuments` only) |
+| `docdag resolve <ref> [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | the current binding successor(s) of a reference, one per line, or the document itself when nothing supersedes it — walks through non-binding intermediaries that lead to a binding successor while stopping before non-binding successors that do not, reporting them on stderr (or under `pending` in JSON) | exit 1 on an unknown reference or a supersedes cycle, exit 2 if `--envelope` is passed without `--format json` |
+| `docdag query <ref> [--ancestors\|--descendants] [--edge <type>] [--include-refs] [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | the reachable set over typed edges, descendants by default; reference-layer hits are suffixed ` (reference)` | exit 1 unknown reference, exit 2 unknown edge type, invalid `--where`, `--envelope` without `--format json`, or conflicting flags |
+| `docdag query --binding [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | every document binding on the day asked about, with its `modality` beside it where the configuration declares one | exit 2 if invalid `--where`, `--envelope` without `--format json`, or combined with `--ancestors`, `--descendants`, `--edge` or `--include-refs` |
+| `docdag context <ref> [--depth N] [--edge <type>]... [--section <heading>] [--budget N] [--all] [--as-of <day>] [--at <rev>]` | the document (by ID or managed file path), what it resolves to, its neighbourhood (defaulting to a Decision excerpt with automatic fallback; with explicit `--section`, the full section including tables, lists, and code blocks for `<ref>` — truncated with a `--budget 0` marker rather than dropped if over budget — and first paragraph for neighbours) and any active `retracts:` entries touching it | exit 1 unknown reference, exit 2 unknown edge type |
+| `docdag prime [--if-present] [--hint <path> \| --hint-command <shell-cmd>] [--as-of <day>] [--at <rev>] [--format text\|json]` | a compact, corpus-adaptive brief for coding agents (health, dirs/kinds, declared edges/fields/sections, tailored commands including `--section`, and linking guidance), or with `--hint` / `--hint-command` a 1–2 line tip when a path, glob, or shell read/search command touches a managed directory | exit 0 even when validation reports errors (reported in output); exit 2 if `--hint` and `--hint-command` are both passed; exit 3 on invalid config or empty corpus (`--if-present` silences `ErrNoDocuments` only) |
 | `docdag export [--format mermaid\|dot\|json] [--include-refs] [--connected] [--edge <type>]... [--at <rev>] [--out PATH]` | the typed graph; mermaid on stdout by default, `-` also means stdout | exit 2 on an unknown edge type, exit 3 if the output file cannot be written |
 | `docdag stats [--fields] [--as-of <day>] [--at <rev>]` | the day the counts are about where some kind declares a `period:`, then document count, binding count, orphan rate, edge count per type, supersedes chain-depth distribution, top-10 reference in-degree, and — where the configuration declares them — the modality distribution, the clauses per topic and the suppressed-conflict count; with `--fields`, the frontmatter fields instead | exit 3 without `--fields` if the configuration declares no `supersedes` edge |
-| `docdag diff <rev> [--as-of <day>] [--at <rev>] [--format text\|json\|github]` | typed edges added and removed, status transitions, documents added and removed, and the binding-set delta between `<rev>` and the working tree (or `--at <rev>`) | exit 3 on an unknown revision, outside a git repository, or when either side holds no managed documents |
-| `docdag new <title> [--kind <name>] [--id <ref>] [--supersedes <ref>]... [--depends-on <ref>]... [--dry-run]` | the path of the created document, or the plan under `--dry-run` | exit 1 on an unknown reference, a claimed identifier or a `--kind` the corpus cannot answer, exit 3 on a write error |
+| `docdag diff <rev> [--as-of <day>] [--at <rev>] [--format text\|json\|github]` | typed edges added, removed, and attribute-changed, status transitions, documents added and removed, and the binding-set delta between `<rev>` and the working tree (or `--at <rev>`) | exit 3 on an unknown revision, outside a git repository, or when either side holds no managed documents |
+| `docdag new <title> [--kind <name>] [--id <ref>] [--edge <type>=<ref>]... [--edge-attr <spec>]... [--retract <from>,<edge>,<to>]... [--supersedes <ref>]... [--depends-on <ref>]... [--dry-run]` | the path of the created document, or the plan under `--dry-run` (rewrites predecessors only when opening in a binding status) | exit 1 on an unknown reference, a claimed identifier or a `--kind` the corpus cannot answer, exit 2 on invalid edge/attr/retract flags or missing single-kind `--id`, exit 3 on a write error |
 | `docdag new --fixture <rule> [--fixtures <dir>]` | the files of the rule's generated `ruleid/` and `ok/` fixture, one path per line | exit 1 if no such rule is configured or it can never fire, exit 3 on a write error |
+| `docdag hook <claude\|agy> <event>` | in-process editor/agent hook handler reading JSON from stdin and enforcing the host's stdout, stderr, and exit-code contract | exit 2 on Claude `PostToolUse` findings or unexpected errors |
 
 `docdag prime`, `docdag context`, and `--fields` are covered in [agents.md](agents.md), along with
 `validate --touching`.
@@ -227,11 +234,74 @@ validation report:
 The third layer reads fixtures a rule is written with rather than generated by hand:
 [`new --fixture`](#new---fixture) writes the `ruleid/` and `ok/` pair from the rule's own condition.
 
-## query
+## context
+
+`docdag context <ref>` assembles a reading brief for one document within a token budget: the
+document itself, where it resolves to over `supersedes`, its normative or typed-edge neighbourhood,
+and an excerpt from each document. `<ref>` accepts a document ID, filename, or managed file path.
+
+| Flag | Meaning |
+| --- | --- |
+| `--all` | include documents that are not binding |
+| `--as-of string` | the day to answer for, as YYYY-MM-DD (default: today; `$DOCDAG_AS_OF` is read too) |
+| `--at string` | read every managed document from this revision instead of the working tree |
+| `--budget int` | token budget for the excerpts; 0 is unbounded (default 2000) |
+| `--depth int` | how many typed edges to walk in each direction (default 1) |
+| `--edge stringArray` | restrict the walk to an edge type (repeatable) |
+| `--section string` | heading to quote strictly (full section for `<ref>`, first paragraph for neighbours; default: Decision with fallback) |
+
+Token budgets use width-aware rune counting: narrow runes (ASCII and halfwidth forms) count `1`
+width unit and East Asian wide/CJK runes count `2` units, with `tokens = ceil(units / 4)`.
+
+- **Without `--section`**: excerpts quote `Decision` (preferring `Decision Outcome`), falling back
+  to localized decision/summary headings, child subheadings, the lead paragraph, or the first
+  non-metadata section. Excerpts that exceed `--budget` are dropped whole and counted in the
+  footer (`budget: <limit> tokens, <used> used, <N> without an excerpt; pass --budget 0 for full output`).
+- **With `--section <heading>`**: `<ref>` receives the full section (paragraphs, tables, lists,
+  subheadings, and code blocks up to the next same-or-higher heading) while neighbours keep their
+  first paragraph. `<ref>`'s excerpt is **never dropped**: neighbour excerpts are dropped first to
+  preserve budget, and if `<ref>` still exceeds the remaining budget it is truncated at a line
+  boundary (or UTF-8 rune boundary on a single long line) with the trailing marker
+  `[truncated to fit --budget <N>; pass --budget 0 for full section]`. In `--format json`
+  (`schema_version: 2`), a truncated entry sets `"truncated": true`, and text/Markdown footers
+  appear whenever excerpts are dropped or truncated with a `--budget 0` hint.
+
+## query and resolve
 
 `docdag query` walks typed edges from `<ref>` (`--descendants` by default, or `--ancestors`, optionally
 filtered with `--edge <type>` and overlaid with `--include-refs`) or lists every document binding on
 the day asked about with `--binding`.
+
+`docdag resolve <ref>` follows `supersedes` edges forward from `<ref>` to the currently binding leaf
+documents (as defined by the configured `binding:` projection) that stand in for it. It walks
+through non-binding intermediaries (such as `superseded`) when they lead to a binding successor,
+never steps past a currently binding document through a non-binding successor, and stops before
+non-binding successors that do not lead to a binding one — reporting them on stderr (or under
+`pending` in JSON).
+
+Flags for `query`:
+
+| Flag | Meaning |
+| --- | --- |
+| `--ancestors` | walk typed edges backwards |
+| `--as-of string` | the day to answer for, as YYYY-MM-DD (default: today; `$DOCDAG_AS_OF` is read too) |
+| `--at string` | read every managed document from this revision instead of the working tree |
+| `--binding` | list every binding document |
+| `--descendants` | walk typed edges forwards (default) |
+| `--edge string` | restrict the walk to one edge type |
+| `--envelope` | wrap JSON results in a versioned envelope object (requires `--format json`) |
+| `--fields string` | comma-separated text columns: id, title, status, path, plus the configured projections and declared fields (json carries them all) (default "id") |
+| `--include-refs` | overlay reference-layer neighbours |
+| `--where stringArray` | filter results by `<key>=<op>:<value>` (repeatable) |
+
+Flags for `resolve`:
+
+| Flag | Meaning |
+| --- | --- |
+| `--as-of string` | the day to answer for, as YYYY-MM-DD (default: today; `$DOCDAG_AS_OF` is read too) |
+| `--at string` | read every managed document from this revision instead of the working tree |
+| `--envelope` | wrap JSON results in a versioned envelope object (requires `--format json`) |
+| `--fields string` | comma-separated text columns: id, title, status, path, plus the configured projections and declared fields (json carries them all) (default "id") |
 
 ### Filtering with `--where`
 
@@ -249,10 +319,23 @@ the first `:`, so values may contain `:` or `=` (and commas are not split).
 
 ### JSON shape (`query` and `resolve`)
 
-Under `--format json`, `query` (walks and `--binding`) and `resolve` emit a JSON array of record
-objects. Whatever `--fields` asks for (`--fields` is still validated), every record carries every
-configured projection under `projections` (`"true"`/`"false"`) and every declared field under
-`fields` (omitted when the configuration declares none):
+Under `--format json`, `query` (walks and `--binding`) and `resolve` emit a bare JSON array of
+record objects by default. Pass `--envelope` (with `--format json`; rejected with exit 2 for other
+formats) to wrap the array in a versioned envelope object:
+
+```json
+{
+  "schema_version": 1,
+  "preset_version": 3,
+  "as_of": "2026-09-02",
+  "results": []
+}
+```
+
+`preset_version`, `as_of`, and `at` are included when present. Whatever `--fields` asks for
+(`--fields` is still validated), every record carries every configured projection under
+`projections` (`"true"`/`"false"`) and every declared field under `fields` (omitted when the
+configuration declares none):
 
 - Scalar values are JSON strings.
 - List values are JSON arrays of strings.
@@ -351,19 +434,20 @@ git cannot answer, the column is `-` rather than an error: `stats` is a report, 
 corpus that declares `kinds:`, `kind` is the directory's answer and is read on every document, so
 its row counts the whole corpus rather than the documents that write the key. The field report needs
 no edge type, so it answers for a corpus the degree statistics cannot describe. `--format json`
-writes `{"fields": [...]}` with the same values, `deprecated` always present and `last_change` left
-out where there is none.
+writes `{"schema_version": 1, ..., "fields": [...]}` (with `preset_version` and `at` when present),
+`deprecated` always present and `last_change` left out where there is none.
 
 ## diff
 
 `docdag diff <rev>` compares the typed graph built at base revision `<rev>` against the working
-tree (or against the revision named by `--at <rev>`), reading both sides under the current
-configuration (`docdag.yaml`, `--dir`, `--config`) just as `--at` does:
+tree (or against the revision named by `--at <rev>`), reading both sides under the target
+configuration (`docdag.yaml`, `--dir`, `--config`):
 
 ```console
 $ docdag diff origin/main
 + supersedes 0940 -> 0877
 - depends-on 0012 -> 0003
+~ supersedes 0005 -> 0001: reason: recurrence -> conflict
 ~ status     0877: accepted -> superseded
 + document   0990 [accepted]
 - document   0005 [accepted]
@@ -371,21 +455,23 @@ binding: 944 -> 890 (-54)
 ```
 
 It reports typed edges added and removed (so an edge voided by an active `retracts:` entry appears
-as removed; reference-layer links are not compared), status transitions on shared documents,
-documents added and removed with their status, and the size of the binding set (`query --binding`)
-on each side with its signed delta. When nothing differs, it prints only the binding line (for
-example `binding: 12 -> 12 (0)`). `--as-of <day>` (defaulting to today) applies to both sides when
-computing the binding set.
+as removed; reference-layer links are not compared), attribute changes on typed edges present on
+both sides (`~ <type> <from> -> <to>: ...` with `+k=v`, `-k=v`, or `k: old -> new` sorted by key),
+status transitions on shared documents, documents added and removed with their status, and the size
+of the binding set (`query --binding`) on each side with its signed delta. When nothing differs, it
+prints only the binding line (for example `binding: 12 -> 12 (0)`). `--as-of <day>` (defaulting to
+today) applies to both sides when computing the binding set.
 
-Changes are sorted deterministically: added then removed typed edges by type, source, and target;
-status changes by document ID; added then removed documents by document ID; and the binding line
-last. `diff` is a report rather than a gate, so it exits `0` whenever the comparison completes;
-an unknown revision, a directory outside git, or an empty corpus on either side exits `3` using the
-same diagnostics as `query --at`.
+Changes are sorted deterministically: added, removed, then attribute-changed typed edges by type,
+source, and target; status changes by document ID; added then removed documents by document ID; and
+the binding line last. `diff` is a report rather than a gate, so it exits `0` whenever the comparison
+completes; an unknown revision, a directory outside git, or an empty corpus on either side exits `3`
+using the same diagnostics as `query --at`.
 
 `--format github` emits one `::notice file=<path>,line=<line>,title=docdag diff::<text line>` per
 change (anchored to the declaring or changed document, omitting `line=` when absent), followed by
-the plain `binding:` summary line. `--format json` writes a versioned object (`[]` for empty lists):
+the plain `binding:` summary line. `--format json` writes a versioned object (`[]` for empty
+`added`/`removed` lists; `edges.changed` is omitted when no edge attributes changed):
 
 ```json
 {
@@ -398,6 +484,15 @@ the plain `binding:` summary line. `--format json` writes a versioned object (`[
     ],
     "removed": [
       {"type": "depends-on", "from": "0012", "to": "0003"}
+    ],
+    "changed": [
+      {
+        "type": "supersedes",
+        "from": "0005",
+        "to": "0001",
+        "before": {"reason": "recurrence"},
+        "after": {"reason": "conflict"}
+      }
     ]
   },
   "status": [
@@ -417,11 +512,40 @@ the plain `binding:` summary line. `--format json` writes a versioned object (`[
 
 ## new
 
-`docdag new` takes the next free identifier, writes `<id>-<kebab-title>.md` from the template with
-`status: proposed` and today's date, and rewrites **only** the `status:` value of each superseded
-document: bodies and line endings stay byte-identical, and every rewrite is computed before any file
-is touched. The name comes from the `filename:` template, so a corpus of bare `NNNNNN.md` files
-configures `filename: "{id}.md"` and keeps that shape.
+`docdag new` takes the next free identifier (or `--id`), writes `<id>-<kebab-title>.md` (or
+`<id>.md` when a custom `id:` pattern is set) from the template with the opening status (`proposed`
+by default, or the first word of `status_values`) and today's date, and populates any requested
+edges or retractions. Superseded predecessors are rewritten to `status: superseded` (and receive
+`supersede_note:` at the end of their body if configured) **only** when the new document opens in a
+binding status (e.g. `accepted`): when it opens non-binding (such as `proposed`, the default in `adr`
+and `spec`), predecessors are left untouched (`rewrites: []` under `--dry-run`) until the successor
+is promoted. Bodies and line endings stay byte-identical on rewrites, and every rewrite is computed
+before any file is touched. The name comes from the `filename:` template, so a corpus of bare
+`NNNNNN.md` files configures `filename: "{id}.md"` and keeps that shape.
+
+| Flag | Meaning |
+| --- | --- |
+| `--depends-on stringArray` | shorthand for `--edge depends-on=<ref>` (repeatable) |
+| `--dry-run` | print what would be written and write nothing |
+| `--edge stringArray` | declared edge to add as `<type>=<ref>` (repeatable) |
+| `--edge-attr stringArray` | edge attribute as `<type>.<key>=<value>` or `<type>@<ref>.<key>=<value>` (repeatable) |
+| `--fixture string` | create the ruleid/ and ok/ fixture of a rule instead of a document |
+| `--fixtures string` | directory `--fixture` writes the fixture into (default "lint") |
+| `--id string` | identifier to create the document under, instead of the next free one |
+| `--kind string` | kind of document to create, on a corpus that declares kinds |
+| `--retract stringArray` | retracts: entry as `<from>,<edge>,<to>` (repeatable) |
+| `--supersedes stringArray` | shorthand for `--edge supersedes=<ref>` (repeatable) |
+
+- **`--edge`, `--edge-attr`, `--retract`**: `--edge <type>=<ref>` writes any edge declared in
+  `edges:` (`--supersedes` and `--depends-on` are shorthands). `--edge-attr <type>.<key>=<value>`
+  applies an attribute to every reference under `<type>`, while `--edge-attr <type>@<ref>.<key>=<value>`
+  targets one specific reference (winning over type-wide defaults); all attributes are checked
+  against `attrs:` (`required`, `type`, `one_of`) before writing. `--retract <from>,<edge>,<to>`
+  adds a `retracts:` entry. Invalid flags, undeclared edges or attributes, missing required
+  attributes, rejected values, and non-ID-shaped endpoints fail with exit `2`.
+- **Section skeleton**: when no custom `template:` is set and `sections.required` is declared
+  (top-level or per-kind), `docdag new` appends empty headings for each required section (using the
+  first `|` alternative at `sections.level`, defaulting to `##`) in declared order.
 
 `--dry-run` runs every computation, writes nothing and prints the plan, as `create <id> <path>`
 followed by one `rewrite <path> status: superseded` line each, or as JSON under `--format json`. It
@@ -430,10 +554,12 @@ plan names its files the way a finding does, relative to the working directory, 
 carries `exists` — `true` when the corpus already holds the document and nothing would be written,
 where the text form says `exists` instead of `create`.
 
-`--id <ref>` creates the document under a chosen identifier instead of the next free one. If that
-identifier already names a document with the same title, `new` prints its path and writes nothing,
-so re-running an agent's command is harmless; a different title under that identifier is an error.
-`new` also refuses to run at all while the corpus carries an `id_collision`.
+`--id <ref>` creates the document under a chosen identifier instead of the next free one, and is
+**required** whenever a single-kind corpus declares top-level `id:` (exit `2` if omitted) or a kind
+declares `kinds.<k>.id` (exit `1` if omitted). If that identifier already names a document with the
+same title, `new` prints its path and writes nothing, so re-running an agent's command is harmless;
+a different title under that identifier is an error. `new` also refuses to run at all while the
+corpus carries an `id_collision`.
 
 ### new --kind
 
@@ -487,16 +613,16 @@ new clause has to state its `modality:` and name the subject it is `about:`, so 
 reports a `missing_field` and a `cardinality` against the two stubs above and nothing else — every
 other document in the corpus reads exactly as it did.
 
-`--id` is **required** for a kind that declares an `id:` pattern: a pattern is a spelling, not a
-sequence, so there is no next identifier to take, and one the pattern rejects is an error. A kind
-that declares no pattern keeps the digit-run identity, and `new --kind` counts up from the highest
-identifier *that kind* holds. Naming a kind the configuration does not declare, and passing `--kind`
-to a corpus that declares no kinds at all, are both errors (exit 1). `--dry-run`, `--format json`
-and the identifier rules above work exactly as they do without `--kind`.
+`--id` is **required** for a kind (or single-kind corpus) that declares an `id:` pattern: a pattern
+is a spelling, not a sequence, so there is no next identifier to take, and one the pattern rejects is
+an error. A kind that declares no pattern keeps the digit-run identity, and `new --kind` counts up
+from the highest identifier *that kind* holds. Naming a kind the configuration does not declare, and
+passing `--kind` to a corpus that declares no kinds at all, are both errors (exit 1). `--dry-run`,
+`--format json` and the identifier rules above work exactly as they do without `--kind`.
 
-`--supersedes` and `--depends-on` refuse an edge that declares a required attribute (exit 3): the
-entry would be incomplete, and a creation has no value to put there — write that edge into the
-created document instead.
+An edge that declares `required: true` attributes needs `--edge-attr` alongside `--edge` (or
+`--supersedes`/`--depends-on`); missing required attributes exit `2` with the exact `--edge-attr`
+flag to add.
 
 ### new --fixture
 
@@ -525,24 +651,40 @@ in it is one `docdag lint --fixtures` already accepts. A file that exists is nev
 running it again fills in what a first run could not and leaves hand-written fixtures alone.
 
 `--fixtures <dir>` writes somewhere other than `lint/`. `--format json` answers with
-`{"paths": [...]}`.
+`{"schema_version": 1, "paths": [...]}`.
+
+## hook
+
+`docdag hook` handles Claude Code and Antigravity hook events in-process by reading the hook
+payload JSON from stdin and enforcing each host's stdout, stderr, and exit-code contract (invoked
+through the thin POSIX shims under `scripts/`, with no `jq` dependency). It has no command-specific
+flags beyond `-h, --help` and global flags.
+
+| Subcommand | Meaning |
+| --- | --- |
+| `docdag hook claude session-start` | Handle Claude Code `SessionStart` hook (`docdag prime` when a corpus is present) |
+| `docdag hook claude pre-tool-use` | Handle Claude Code `PreToolUse` hook (`Read\|Glob\|Grep\|Bash`; per-session/target deduplication; honors `DOCDAG_HOOK_STRICT=1` on `Bash`) |
+| `docdag hook claude post-tool-use` | Handle Claude Code `PostToolUse` hook (`Edit\|Write`; nested `docdag.yaml` discovery; exits 2 on findings or errors) |
+| `docdag hook agy session-start` | Handle Antigravity `SessionStart` hook (emits `injectSteps` JSON) |
+| `docdag hook agy post-tool-use` | Handle Antigravity `PostToolUse` hook (validates edits, queues deduplicated read/command hints, always prints `{}`) |
+| `docdag hook agy post-invocation` | Handle Antigravity `PostInvocation` hook (drains queued hints into `injectSteps` JSON) |
 
 ## JSON headers
 
-Five JSON reports are headed by a version — `validate --format json`, `context --format json`,
-`lint --format json`, `diff --format json`, and `prime --format json` — a `schema_version` and,
-where the configuration names one, a `preset_version`. The first two are at `schema_version: 2`;
-`lint`, `diff`, and `prime` are at `schema_version: 1`, and `lint` names itself in a `kind` field
-of its own. `stats --format json` is an object as well but carries no version, being a report of
-counts rather than of findings. The listings are arrays of records rather than objects (`query`,
-`query --fields`, `resolve`), so they carry no header either; `preset_version` is read from
-`validate` beside them. The text, `md`, `github` and `rdjson` formats are unversioned: a header is
-a JSON affair.
+Every JSON-emitting object output carries `schema_version` (and `preset_version` where the
+configuration names one). `validate --format json` and `context --format json` are at
+`schema_version: 2`; `lint` (which also carries `"kind": "lint"`), `diff`, `prime`, `prime --hint` /
+`--hint-command`, `stats`, `stats --fields`, `export --format json`, `new`, `new --dry-run`,
+`new --fixture`, and `query`/`resolve` with `--format json --envelope` (`{"schema_version": 1, ...,
+"results": [...]}`) are all at `schema_version: 1`. Bare `query --format json` and `resolve --format
+json` (without `--envelope`) remain bare arrays of records for backwards compatibility. The text,
+`md`, `github` and `rdjson` formats are unversioned: a header is a JSON affair.
 
-Those five and `stats --format json` also carry `as_of`, the day the run was about, and `at`, the
-revision the documents were read from where one was named. They are what makes a report
-reproducible: the same documents, read at the same revision, asked about the same day, answer the
-same way.
+Those reports also carry `as_of` (on commands that evaluate a day) and `at` (where `--at` named a
+revision). `export --format json` and `stats --fields --format json` carry `preset_version` and
+`at`; `stats`, `validate`, `context`, `lint`, `diff`, `prime`, and `query`/`resolve --envelope`
+carry `preset_version`, `as_of`, and `at`. They are what makes a report reproducible: the same
+documents, read at the same revision, asked about the same day, answer the same way.
 
 ```console
 $ docdag validate --format json --at v1.2.0 --as-of 2026-06-01 | head -5

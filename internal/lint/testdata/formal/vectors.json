@@ -1,0 +1,2503 @@
+{
+  "vectors": [
+    {
+      "name": "single_eq_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "k", "value": "Alpha"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "exact_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "Alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "lower_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "upper_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "ALPHA"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "other_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_treated_absent",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["Alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "single_not_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "not", "key": "k", "value": "Alpha"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "exact_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "Alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "lower_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "other_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_treated_absent",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["Alpha"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": true
+        }
+      ]
+    },
+    {
+      "name": "single_contains_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "k", "value": "Alpha"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "exact_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "Alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "lower_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "other_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_case_match",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["beta", "ALPHA"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_no_match",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "single_not_contains_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "not_contains", "key": "k", "value": "Alpha"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "exact_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "Alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "lower_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "other_scalar",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_case_match",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["beta", "ALPHA"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_no_match",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["beta", "gamma"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": true
+        }
+      ]
+    },
+    {
+      "name": "single_subset_of_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "subset_of", "key": "k", "values": ["Alpha", "Beta"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_in",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_out",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "gamma"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_in_case",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["ALPHA", "beta"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_partial_out",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["alpha", "gamma"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list_satisfies",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "single_not_subset_of_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "not_subset_of", "key": "k", "values": ["Alpha", "Beta"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_in",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_out",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "gamma"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_in_case",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["ALPHA", "beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_partial_out",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": ["alpha", "gamma"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": true
+        }
+      ]
+    },
+    {
+      "name": "single_empty_subset_of_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "subset_of", "key": "k", "values": []}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_empty_string",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": [""]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_empty_string",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": ""}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_nonempty",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "single_empty_string_subset_open",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "subset_of", "key": "k", "values": [""]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_empty_string",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": ""}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_empty_string",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": [""]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "k", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_nonempty",
+          "attrs": [
+            {"key": "k", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_eq_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tier", "value": "gold"},
+        {"op": "eq", "key": "tier", "value": "silver"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "gold",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "silver",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "silver"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tier", "kind": "list", "list": ["gold", "silver"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tier", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_eq_case_match_sat",
+      "key_shapes": [
+        {"key": "tier", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "eq", "key": "tier", "value": "Gold"},
+        {"op": "eq", "key": "tier", "value": "gold"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "upper_scalar",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "GOLD"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "other_scalar",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "silver"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_not_conflict_case",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tier", "value": "Gold"},
+        {"op": "not", "key": "tier", "value": "gold"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "lower",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "upper",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "GOLD"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "other",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "silver"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list",
+          "attrs": [
+            {"key": "tier", "kind": "list", "list": ["gold"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_not_distinct_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tier", "value": "Gold"},
+        {"op": "not", "key": "tier", "value": "silver"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "gold",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "silver",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "silver"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_gold",
+          "attrs": [
+            {"key": "tier", "kind": "list", "list": ["gold"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_contains_conflict_eq_first",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "alpha"},
+        {"op": "contains", "key": "tags", "value": "beta"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_contains_conflict_contains_first",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "beta"},
+        {"op": "eq", "key": "tags", "value": "alpha"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_contains_case_match_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "Alpha"},
+        {"op": "eq", "key": "tags", "value": "alpha"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "upper_scalar",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "ALPHA"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "other_scalar",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_not_contains_conflict_case",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "Alpha"},
+        {"op": "not_contains", "key": "tags", "value": "alpha"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_not_contains_distinct_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "Alpha"},
+        {"op": "not_contains", "key": "tags", "value": "beta"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_subset_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "alpha"},
+        {"op": "subset_of", "key": "tags", "values": ["beta", "gamma"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_empty_string_empty_subset_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": ""},
+        {"op": "subset_of", "key": "tags", "values": []}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_empty",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": ""}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_empty_str",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": [""]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_subset_case_match_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "Alpha"},
+        {"op": "subset_of", "key": "tags", "values": ["alpha", "beta"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "upper_scalar",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "ALPHA"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_not_subset_conflict_case",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "Alpha"},
+        {"op": "not_subset_of", "key": "tags", "values": ["alpha", "beta"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_gamma",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "gamma"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_mixed",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "gamma"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_not_subset_outside_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "tags", "value": "gamma"},
+        {"op": "not_subset_of", "key": "tags", "values": ["alpha", "beta"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_gamma",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "gamma"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_gamma",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["gamma"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_not_contains_conflict_case",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "Alpha"},
+        {"op": "not_contains", "key": "tags", "value": "alpha"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_upper",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["ALPHA"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_beta",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_not_contains_distinct_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "Alpha"},
+        {"op": "not_contains", "key": "tags", "value": "beta"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_ok",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "gamma"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_subset_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "alpha"},
+        {"op": "subset_of", "key": "tags", "values": ["beta", "gamma"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_beta",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_empty_string_empty_subset_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": ""},
+        {"op": "subset_of", "key": "tags", "values": []}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_empty",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": ""}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_empty_str",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": [""]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_subset_case_match_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "Alpha"},
+        {"op": "subset_of", "key": "tags", "values": ["alpha", "beta"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_case_ok",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["ALPHA", "beta"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_beta",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_contains_scalar_conflict",
+      "key_shapes": [
+        {"key": "owner", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "owner", "value": "alice"},
+        {"op": "contains", "key": "owner", "value": "bob"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "alice",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "alice"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "bob",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "bob"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_contains_scalar_case_match_sat",
+      "key_shapes": [
+        {"key": "owner", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "owner", "value": "Alice"},
+        {"op": "contains", "key": "owner", "value": "alice"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "upper",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "ALICE"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "bob",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "bob"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_contains_nonempty_list_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "a"},
+        {"op": "contains", "key": "tags", "value": "b"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_not_scalar_conflict_case",
+      "key_shapes": [
+        {"key": "owner", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "owner", "value": "Alice"},
+        {"op": "not", "key": "owner", "value": "alice"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "lower",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "alice"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "upper",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "ALICE"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "bob",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "bob"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_not_nonempty_list_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "a"},
+        {"op": "not", "key": "tags", "value": "a"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_a_satisfies_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_ab_satisfies_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_a_fails_not",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_not_subset_scalar_conflict_case",
+      "key_shapes": [
+        {"key": "owner", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "owner", "value": "Alice"},
+        {"op": "not_subset_of", "key": "owner", "values": ["alice", "bob"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "alice",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "alice"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "bob",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "bob"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "carol",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "carol"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_not_subset_list_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "a"},
+        {"op": "not_subset_of", "key": "tags", "values": ["a"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_ab_witness",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_a_fails",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a_fails",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_not_subset_equal_case_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["Alpha", "Beta"]},
+        {"op": "not_subset_of", "key": "tags", "values": ["beta", "alpha"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_not_subset_strict_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["alpha"]},
+        {"op": "not_subset_of", "key": "tags", "values": ["ALPHA", "beta"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_beta",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_not_subset_superset_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["alpha", "beta"]},
+        {"op": "not_subset_of", "key": "tags", "values": ["alpha"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "scalar_beta",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "beta"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_both",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha", "beta"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["alpha"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "disjoint_subset_emptyable_list_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": false, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["a"]},
+        {"op": "subset_of", "key": "tags", "values": ["b"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "empty_list_witness",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_b",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "disjoint_subset_scalar_conflict",
+      "key_shapes": [
+        {"key": "level", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "level", "values": ["low"]},
+        {"op": "subset_of", "key": "level", "values": ["high"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "low"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "high",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "high"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "mid",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "mid"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "disjoint_subset_nonempty_list_conflict",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["a"]},
+        {"op": "subset_of", "key": "tags", "values": ["b"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_b",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_ab",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "overlapping_subset_case_nonempty_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["Alpha", "beta"]},
+        {"op": "subset_of", "key": "tags", "values": ["alpha", "gamma"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_upper_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["ALPHA"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_alpha",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "alpha"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_beta",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["beta"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_intersection_outside_domain_scalar_conflict",
+      "key_shapes": [
+        {"key": "level", "scalar": true, "never_empty": true, "domain": ["low", "high"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "level", "values": ["low", "ghost"]},
+        {"op": "subset_of", "key": "level", "values": ["high", "GHOST"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "low"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "high",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "high"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_intersection_outside_domain_nonempty_list_conflict",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["a", "ghost"]},
+        {"op": "subset_of", "key": "tags", "values": ["b", "GHOST"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_b",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_ab",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_intersection_outside_domain_emptyable_list_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": false, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["a", "ghost"]},
+        {"op": "subset_of", "key": "tags", "values": ["b", "GHOST"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "empty_list_witness",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_b",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_intersection_inside_domain_case_sat",
+      "key_shapes": [
+        {"key": "level", "scalar": true, "never_empty": true, "domain": ["low", "high"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "level", "values": ["Low", "ghost"]},
+        {"op": "subset_of", "key": "level", "values": ["low", "high"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "low"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "upper_low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "LOW"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "high",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "high"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_outside_closed_domain_scalar_conflict",
+      "key_shapes": [
+        {"key": "level", "scalar": true, "never_empty": true, "domain": ["low", "high"]}
+      ],
+      "conjunct": [
+        {"op": "eq", "key": "level", "value": "extreme"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "low"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "high",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "high"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "eq_inside_closed_domain_case_sat",
+      "key_shapes": [
+        {"key": "level", "scalar": true, "never_empty": true, "domain": ["low", "high"]}
+      ],
+      "conjunct": [
+        {"op": "eq", "key": "level", "value": "LOW"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "low"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "high",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "high"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_outside_closed_domain_emptyable_list_conflict",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": false, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "c"}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_ab",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "contains_inside_closed_domain_case_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": false, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "A"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_ab",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_b",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "empty_subset_scalar_conflict",
+      "key_shapes": [
+        {"key": "owner", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "owner", "values": []}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "alice",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": "alice"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_string",
+          "attrs": [
+            {"key": "owner", "kind": "scalar", "scalar": ""}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "empty_subset_nonempty_list_conflict",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": []}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_empty_str",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": [""]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "empty_subset_emptyable_list_closed_domain_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": false, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": []}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "empty_list_witness",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_disjoint_closed_domain_scalar_conflict",
+      "key_shapes": [
+        {"key": "level", "scalar": true, "never_empty": true, "domain": ["low", "high"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "level", "values": ["extreme"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "low",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "low"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "high",
+          "attrs": [
+            {"key": "level", "kind": "scalar", "scalar": "high"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_disjoint_closed_domain_nonempty_list_conflict",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["c", "d"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_ab",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_b",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "b"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_disjoint_closed_domain_emptyable_list_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": false, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["c", "d"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "empty_list_witness",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "subset_overlaps_closed_domain_case_sat",
+      "key_shapes": [
+        {"key": "tags", "scalar": false, "never_empty": true, "domain": ["a", "b"]}
+      ],
+      "conjunct": [
+        {"op": "subset_of", "key": "tags", "values": ["A", "c"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_a",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "scalar_a",
+          "attrs": [
+            {"key": "tags", "kind": "scalar", "scalar": "a"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_ab",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "multi_key_independent_sat",
+      "key_shapes": [
+        {"key": "tier", "scalar": true, "never_empty": true, "domain": ["gold", "silver"]}
+      ],
+      "conjunct": [
+        {"op": "eq", "key": "tier", "value": "gold"},
+        {"op": "contains", "key": "tags", "value": "sec"},
+        {"op": "not", "key": "tier", "value": "silver"},
+        {"op": "not_contains", "key": "tags", "value": "draft"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "both_match_case",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "GOLD"},
+            {"key": "tags", "kind": "list", "list": ["SEC", "ops"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "blocked_by_not_contains",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"},
+            {"key": "tags", "kind": "list", "list": ["sec", "draft"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "wrong_tier",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "silver"},
+            {"key": "tags", "kind": "list", "list": ["sec"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing_tags",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing_all",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "multi_key_one_key_unsat",
+      "key_shapes": [
+        {"key": "tier", "scalar": true, "never_empty": true, "domain": null}
+      ],
+      "conjunct": [
+        {"op": "eq", "key": "tier", "value": "gold"},
+        {"op": "contains", "key": "tags", "value": "sec"},
+        {"op": "subset_of", "key": "tags", "values": ["ops"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "gold_sec",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"},
+            {"key": "tags", "kind": "list", "list": ["sec"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "gold_ops",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"},
+            {"key": "tags", "kind": "list", "list": ["ops"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "gold_empty",
+          "attrs": [
+            {"key": "tier", "kind": "scalar", "scalar": "gold"},
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing_all",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "multi_key_same_value_different_keys_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "eq", "key": "a", "value": "x"},
+        {"op": "not", "key": "b", "value": "x"}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "distinct_scalars",
+          "attrs": [
+            {"key": "a", "kind": "scalar", "scalar": "x"},
+            {"key": "b", "kind": "scalar", "scalar": "y"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "b_missing",
+          "attrs": [
+            {"key": "a", "kind": "scalar", "scalar": "x"}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "b_matches_case",
+          "attrs": [
+            {"key": "a", "kind": "scalar", "scalar": "x"},
+            {"key": "b", "kind": "scalar", "scalar": "X"}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "b_list_satisfies_not",
+          "attrs": [
+            {"key": "a", "kind": "scalar", "scalar": "x"},
+            {"key": "b", "kind": "list", "list": ["x"]}
+          ],
+          "expected_match": true
+        }
+      ]
+    },
+    {
+      "name": "values_with_comma_and_space_subset_conflict",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "a, b"},
+        {"op": "subset_of", "key": "tags", "values": ["a", "b"]}
+      ],
+      "expected_unsat": true,
+      "environments": [
+        {
+          "name": "list_comma_item",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a, b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "list_split_items",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "empty_list",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": []}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    },
+    {
+      "name": "values_with_comma_and_space_subset_sat",
+      "key_shapes": [],
+      "conjunct": [
+        {"op": "contains", "key": "tags", "value": "a, b"},
+        {"op": "subset_of", "key": "tags", "values": ["A, B", "c"]}
+      ],
+      "expected_unsat": false,
+      "environments": [
+        {
+          "name": "list_comma_item",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a, b"]}
+          ],
+          "expected_match": true
+        },
+        {
+          "name": "list_split_items",
+          "attrs": [
+            {"key": "tags", "kind": "list", "list": ["a", "b"]}
+          ],
+          "expected_match": false
+        },
+        {
+          "name": "missing",
+          "attrs": [],
+          "expected_match": false
+        }
+      ]
+    }
+  ]
+}

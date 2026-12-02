@@ -5,6 +5,7 @@ package graph
 import (
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -138,7 +139,7 @@ func Build(docs []*parse.Document, cfg config.Config) *model.Graph {
 			if !ok {
 				continue
 			}
-			target, ok := normalizer.Normalize(ref)
+			target, ok := normalizeReference(normalizer, link, ref)
 			if !ok {
 				continue
 			}
@@ -182,6 +183,8 @@ func buildNode(doc *parse.Document, cfg config.Config) *model.Node {
 		Attrs:    make(map[string]any, len(doc.Frontmatter)),
 		Line:     doc.FrontmatterLine,
 		KeyLines: doc.KeyLines,
+		Body:     doc.Body,
+		BodyLine: doc.BodyLine,
 	}
 	for key, value := range doc.Frontmatter {
 		n.Attrs[key] = value
@@ -289,7 +292,7 @@ func recordBodyRefs(g *model.Graph, n *model.Node, cfg config.Config, normalizer
 		if !ok {
 			continue
 		}
-		target, ok := normalizer.Normalize(ref)
+		target, ok := normalizeReference(normalizer, link, ref)
 		if !ok {
 			continue
 		}
@@ -353,11 +356,29 @@ func scalarValues(value any) []string {
 // a managed file name makes a Markdown link one.
 func referenceTarget(cfg config.Config, link parse.Link) (string, bool) {
 	if link.Kind == parse.LinkMarkdown {
-		return link.Target, config.IsDocumentLink(link.Target)
+		return link.Target, cfg.IsDocumentLink(link.Target)
 	}
 	ref, _, _ := strings.Cut(link.Target, "#")
 	ref = strings.TrimSpace(ref)
 	return ref, cfg.IsReference(ref)
+}
+
+// normalizeReference resolves a reference-layer link target to a node ID.
+// Pattern-based normalizers match the bare identifier rather than a ".md"
+// filename, so Markdown document links fall back to normalizing their stem.
+func normalizeReference(normalizer config.IDNormalizer, link parse.Link, ref string) (model.ID, bool) {
+	if target, ok := normalizer.Normalize(ref); ok {
+		return target, true
+	}
+	if link.Kind != parse.LinkMarkdown {
+		return "", false
+	}
+	file, _, _ := strings.Cut(strings.TrimSpace(ref), "#")
+	stem, isMarkdown := strings.CutSuffix(path.Base(file), ".md")
+	if !isMarkdown {
+		return "", false
+	}
+	return normalizer.Normalize(stem)
 }
 
 func sortedEdges(records map[edgeKey]edgeRecord) []model.Edge {
@@ -461,12 +482,6 @@ func matchesType(t model.EdgeType, types []model.EdgeType) bool {
 }
 
 func statusField(cfg config.Config) string { return cfg.EffectiveStatus() }
-
-// canonicalStatus collapses a status onto the configured vocabulary, under the
-// top-level vocabulary a single-kind corpus has.
-func canonicalStatus(cfg config.Config, raw string) (string, bool) {
-	return canonicalKindStatus(cfg, "", raw)
-}
 
 // canonicalKindStatus collapses a status onto the vocabulary its kind answers
 // to: a MADR "superseded by 0003" string becomes "superseded". Only a value a

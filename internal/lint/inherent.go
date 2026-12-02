@@ -2,6 +2,7 @@ package lint
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,6 +19,7 @@ type unit struct {
 	name     string
 	subject  string
 	severity model.Severity
+	allow    []string
 	// scope is the kinds a document under this unit may have, which is empty
 	// for a rule or a projection — they are evaluated over every document — and
 	// the edge's own to: kinds for a target condition.
@@ -26,13 +28,26 @@ type unit struct {
 	complete bool
 	// conditions is every condition the unit evaluates, nested ones included,
 	// which is what the accounting checks read: they ask which words appear
-	// rather than what they imply.
+	// rather than what they imply. roots keeps the un-inlined condition trees
+	// for checks that walk structure with local kind scope.
 	conditions []config.Condition
+	roots      []config.Condition
 }
 
 // rule reports whether a unit is a rule, which is the only kind of unit the
 // subsumption and fix checks compare.
 func (u unit) rule() bool { return u.section == SectionRules }
+
+// allows reports whether the rule opted out of the overlap finding via lint.allow.
+func (u unit) allows(finding string) bool {
+	switch finding {
+	case FindingSubsumedRule:
+		return slices.Contains(u.allow, config.LintAllowSubsumed)
+	case FindingShadowedRule:
+		return slices.Contains(u.allow, config.LintAllowShadowed)
+	}
+	return false
+}
 
 // detail prefixes what a finding says with the part of the unit it is about. A
 // rule and a projection are named by the finding's subject already; an edge's
@@ -50,29 +65,32 @@ func (a analyzer) units() []unit {
 	units := make([]unit, 0, len(a.cfg.Rules)+len(a.cfg.Projections)+len(a.cfg.Edges))
 	for _, rule := range a.cfg.Rules {
 		dnf, complete := a.expand(rule.When, false, 0)
+		var allow []string
+		if rule.Lint != nil {
+			allow = rule.Lint.Allow
+		}
 		units = append(units, unit{
 			section:    SectionRules,
 			name:       rule.Name,
 			subject:    "rule",
 			severity:   rule.Severity,
+			allow:      allow,
 			dnf:        dnf,
 			complete:   complete,
 			conditions: rule.When.Conditions(),
+			roots:      []config.Condition{rule.When},
 		})
 	}
 	for _, spec := range a.cfg.Projections {
-		dnf, complete := []conjunct{}, true
-		for _, when := range spec.Whens() {
-			expanded, ok := a.expand(when, false, 0)
-			dnf, complete = append(dnf, expanded...), complete && ok
-		}
+		dnf, complete := a.expandProjection(spec, false, 0, map[string]bool{}, "", true)
 		units = append(units, unit{
 			section:    SectionProjections,
 			name:       spec.Name,
 			subject:    "projection",
-			dnf:        dedupe(dnf),
+			dnf:        dnf,
 			complete:   complete,
 			conditions: spec.Conditions(),
+			roots:      spec.Whens(),
 		})
 	}
 	for _, spec := range a.cfg.Edges {
@@ -95,6 +113,7 @@ func (a analyzer) units() []unit {
 			dnf:        dnf,
 			complete:   complete,
 			conditions: when.Conditions(),
+			roots:      []config.Condition{when},
 		})
 	}
 	return units
@@ -111,11 +130,14 @@ func Inherent(cfg config.Config, loc Locator) []model.Finding {
 	findings := []model.Finding{}
 	for _, u := range units {
 		findings = append(findings, a.unitFindings(u, loc)...)
+		findings = append(findings, a.fieldCaseFindings(u, loc)...)
 	}
 	findings = append(findings, a.subsumption(units, loc)...)
 	findings = append(findings, a.ambivalentFixes(units, loc)...)
 	findings = append(findings, a.unusedEdges(units, loc)...)
 	findings = append(findings, a.unusedStatuses(units, loc)...)
+	findings = append(findings, a.sectionFindings(loc)...)
+	findings = append(findings, a.pathConstraintFindings(loc)...)
 	findings = append(findings, a.preferTarget(loc)...)
 	graph.SortFindings(findings)
 	return findings
@@ -137,22 +159,59 @@ func (a analyzer) unitFindings(u unit, loc Locator) []model.Finding {
 			Fix:      "split the any_of nesting into separate " + u.section,
 		})
 	}
-	reasons := make([]string, 0, len(u.dnf))
+	type branchState struct {
+		total     int
+		unsat     int
+		truncated bool
+		reason    string
+	}
+	branches := map[string]*branchState{}
+	branchOrder := make([]string, 0, len(u.dnf))
+	firstReason := ""
 	unsatisfiable := 0
 	for _, c := range u.dnf {
+		st, ok := branches[c.branch]
+		if !ok {
+			st = &branchState{}
+			branches[c.branch] = st
+			branchOrder = append(branchOrder, c.branch)
+		}
+		st.total++
+		if c.truncated {
+			st.truncated = true
+		}
 		reason, unsat := a.unsatisfiable(c, u.scope)
 		if !unsat {
 			continue
 		}
 		unsatisfiable++
-		if !slices.Contains(reasons, reason) {
-			reasons = append(reasons, reason)
+		st.unsat++
+		if st.reason == "" {
+			st.reason = reason
+		}
+		if firstReason == "" {
+			firstReason = reason
 		}
 	}
 	switch {
-	case len(u.dnf) > 0 && unsatisfiable == len(u.dnf):
-		findings = append(findings, a.deadUnit(u, at, reasons[0]))
+	case u.complete && len(u.dnf) > 0 && unsatisfiable == len(u.dnf):
+		findings = append(findings, a.deadUnit(u, at, firstReason))
 	default:
+		reasons := make([]string, 0, len(branchOrder))
+		for _, b := range branchOrder {
+			st := branches[b]
+			if st.unsat != st.total || st.truncated {
+				continue
+			}
+			// A single untracked branch is only dead when the whole unit is dead,
+			// which requires a complete expansion.
+			if len(branchOrder) == 1 && b == "" {
+				continue
+			}
+			if !slices.Contains(reasons, st.reason) {
+				reasons = append(reasons, st.reason)
+			}
+		}
 		for _, reason := range reasons {
 			findings = append(findings, model.Finding{
 				Severity: model.SeverityError,
@@ -259,7 +318,13 @@ func (a analyzer) subsumption(units []unit, loc Locator) []model.Finding {
 			if implies(wide, narrow) && i < j {
 				continue
 			}
-			findings = append(findings, subsumedFinding(narrow, wide, loc))
+			f := subsumedFinding(narrow, wide, loc)
+			// Check allow on narrow (the rule the finding reports) so intentional
+			// specialization opts itself in without silencing unrelated overlaps on wide.
+			if narrow.allows(f.Rule) {
+				continue
+			}
+			findings = append(findings, f)
 		}
 	}
 	return findings
@@ -550,6 +615,17 @@ func (a analyzer) statusReaders(units []unit) map[string]bool {
 			}
 		}
 	}
+	if !a.cfg.Multikind() {
+		if a.cfg.Sections != nil && a.cfg.Sections.When != nil && len(a.cfg.Sections.When.Status) > 0 {
+			mark(nil, true)
+		}
+	} else {
+		for _, name := range a.cfg.KindNames() {
+			if spec, ok := a.cfg.KindSections(name); ok && spec.When != nil && len(spec.When.Status) > 0 {
+				read[name] = true
+			}
+		}
+	}
 	return read
 }
 
@@ -598,4 +674,233 @@ func (a analyzer) preferTarget(loc Locator) []model.Finding {
 		})
 	}
 	return findings
+}
+
+func (a analyzer) sectionFindings(loc Locator) []model.Finding {
+	findings := []model.Finding{}
+	checkSpec := func(id, prefix string, spec *config.SectionsSpec, values []string, closed bool, at model.Location) {
+		if spec == nil || spec.When == nil || !closed {
+			return
+		}
+		seen := map[string]bool{}
+		for _, status := range spec.When.Status {
+			if containsFold(values, status) || seen[status] {
+				continue
+			}
+			seen[status] = true
+			findings = append(findings, model.Finding{
+				Severity: model.SeverityError,
+				Rule:     FindingUnsatisfiableCondition,
+				ID:       model.ID(id),
+				Detail:   fmt.Sprintf("%ssections when.status %q is outside %s", prefix, status, describeDomain(values)),
+				Location: at,
+				Fix:      fmt.Sprintf("use one of %s, or drop %q from sections.when.status", describeDomain(values), status),
+			})
+		}
+	}
+	if !a.cfg.Multikind() {
+		values, closed := a.statusDomain("")
+		checkSpec(SectionSections, "", a.cfg.Sections, values, closed, loc.Section(SectionSections))
+		return findings
+	}
+	inheriting := []string{}
+	for _, name := range a.cfg.KindNames() {
+		if spec := a.cfg.Kinds[name].Sections; spec != nil {
+			values, closed := a.statusDomain(name)
+			checkSpec(name, fmt.Sprintf("kind %q ", name), spec, values, closed, loc.Locate(SectionKinds, name))
+			continue
+		}
+		inheriting = append(inheriting, name)
+	}
+	if a.cfg.Sections != nil && len(inheriting) > 0 {
+		values, closed := a.statusDomainForKinds(inheriting)
+		checkSpec(SectionSections, "", a.cfg.Sections, values, closed, loc.Section(SectionSections))
+	}
+	return findings
+}
+
+func (a analyzer) pathConstraintFindings(loc Locator) []model.Finding {
+	if !a.cfg.Multikind() {
+		return nil
+	}
+	findings := []model.Finding{}
+	for _, constraint := range a.cfg.PathConstraints {
+		at := loc.Locate(SectionPathConstraints, constraint.Name)
+		for _, side := range []struct {
+			label    string
+			elements []string
+		}{
+			{"path", constraint.Path},
+			{"subset_of", constraint.SubsetOf},
+		} {
+			if reason, unsat := a.impossiblePath(side.elements); unsat {
+				findings = append(findings, model.Finding{
+					Severity: model.SeverityError,
+					Rule:     FindingUnsatisfiableCondition,
+					ID:       model.ID(constraint.Name),
+					Detail:   fmt.Sprintf("%s %s: %s", side.label, config.PathString(side.elements), reason),
+					Location: at,
+					Fix:      "fix the step order or direction, or drop the path constraint",
+				})
+			}
+		}
+	}
+	return findings
+}
+
+func (a analyzer) impossiblePath(elements []string) (string, bool) {
+	steps := config.PathSteps(elements)
+	if len(steps) != 2 {
+		return "", false
+	}
+	first, ok1 := a.cfg.Edge(model.EdgeType(steps[0].Edge))
+	second, ok2 := a.cfg.Edge(model.EdgeType(steps[1].Edge))
+	if !ok1 || !ok2 {
+		return "", false
+	}
+	exit1 := first.To
+	if steps[0].Inbound {
+		exit1 = first.From
+	}
+	entry2 := second.From
+	if steps[1].Inbound {
+		entry2 = second.To
+	}
+	if len(exit1) == 0 || len(entry2) == 0 {
+		return "", false
+	}
+	if disjoint(exit1, entry2) {
+		return fmt.Sprintf("%s ends at %s, which does not intersect %s entry kinds %s",
+			steps[0], describeDomain(exit1), steps[1], describeDomain(entry2)), true
+	}
+	return "", false
+}
+
+func (a analyzer) fieldCaseFindings(u unit, loc Locator) []model.Finding {
+	findings := []model.Finding{}
+	seen := map[string]bool{}
+	for _, root := range u.roots {
+		a.walkFieldCase(u, root, u.scope, seen, loc, &findings)
+	}
+	return findings
+}
+
+func (a analyzer) walkFieldCase(u unit, cond config.Condition, scope []string, seen map[string]bool, loc Locator, out *[]model.Finding) {
+	local := a.narrowKindsForCondition(cond, scope)
+	for _, key := range slices.Sorted(maps.Keys(cond.Attr)) {
+		a.checkAttrCase(u, "", key, cond.Attr[key], local, seen, loc, out)
+	}
+	for _, clause := range cond.ViaClauses() {
+		far := a.viaNeighbourKinds(clause)
+		prefix := fmt.Sprintf("%s %s ", clause.Key(), clause.Edge)
+		for _, key := range slices.Sorted(maps.Keys(clause.Attr)) {
+			a.checkAttrCase(u, prefix, key, clause.Attr[key], far, seen, loc, out)
+		}
+	}
+	for _, alt := range cond.AnyOf {
+		a.walkFieldCase(u, alt, local, seen, loc, out)
+	}
+	if cond.Not != nil {
+		a.walkFieldCase(u, *cond.Not, local, seen, loc, out)
+	}
+}
+
+func (a analyzer) narrowKindsForCondition(cond config.Condition, scope []string) []string {
+	if !a.cfg.Multikind() {
+		return nil
+	}
+	own := newConjunct(a.rawLiterals(cond))
+	if kinds, _, narrowed := a.kinds(own, scope); narrowed && len(kinds) > 0 {
+		return kinds
+	}
+	if kinds, _, narrowed := a.kinds(own, nil); narrowed && len(kinds) > 0 {
+		return kinds
+	}
+	if len(scope) > 0 {
+		return scope
+	}
+	return a.cfg.KindNames()
+}
+
+func (a analyzer) checkAttrCase(u unit, prefix, key string, want config.AttrCondition, kinds []string, seen map[string]bool, loc Locator, out *[]model.Finding) {
+	if _, proj := a.cfg.Projection(key); proj || key == config.AttrInForce {
+		return
+	}
+	if key == config.KeyKind && a.cfg.Multikind() {
+		return
+	}
+	oneOf := a.fieldOneOfs(key, kinds)
+	if len(oneOf) == 0 {
+		return
+	}
+	for _, value := range attrValues(want) {
+		canonical, mismatch := caseMismatch(oneOf, value)
+		if !mismatch {
+			continue
+		}
+		dedupeKey := prefix + "\x00" + key + "\x00" + value
+		if seen[dedupeKey] {
+			continue
+		}
+		seen[dedupeKey] = true
+		*out = append(*out, model.Finding{
+			Severity: model.SeverityWarn,
+			Rule:     FindingFieldCaseMismatch,
+			ID:       model.ID(u.name),
+			Detail: u.detail(fmt.Sprintf("%sattr %s: %q matches one_of entry %q only case-insensitively",
+				prefix, key, value, canonical)),
+			Location: loc.Locate(u.section, u.name),
+			Fix:      fmt.Sprintf("use %q to match the declared one_of vocabulary of %s", canonical, key),
+		})
+	}
+}
+
+func (a analyzer) fieldOneOfs(key string, kinds []string) []string {
+	if !a.cfg.Multikind() {
+		spec, declared := a.cfg.Fields[key]
+		if !declared || spec.Deprecated {
+			return nil
+		}
+		return spec.OneOf
+	}
+	if len(kinds) == 0 {
+		kinds = a.cfg.KindNames()
+	}
+	all := []string{}
+	for _, name := range kinds {
+		spec, declared := a.cfg.Field(name, key)
+		if !declared || spec.Deprecated || len(spec.OneOf) == 0 {
+			continue
+		}
+		all = append(all, spec.OneOf...)
+	}
+	return all
+}
+
+func caseMismatch(oneOf []string, value string) (string, bool) {
+	if slices.Contains(oneOf, value) {
+		return "", false
+	}
+	for _, entry := range oneOf {
+		if strings.EqualFold(entry, value) {
+			return entry, true
+		}
+	}
+	return "", false
+}
+
+func attrValues(want config.AttrCondition) []string {
+	switch {
+	case want.Eq != nil:
+		return []string{*want.Eq}
+	case want.Not != nil:
+		return []string{*want.Not}
+	case want.Contains != nil:
+		return []string{*want.Contains}
+	case want.NotContains != nil:
+		return []string{*want.NotContains}
+	case want.SubsetOf != nil:
+		return want.SubsetOf
+	}
+	return nil
 }

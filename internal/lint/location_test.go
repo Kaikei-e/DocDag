@@ -41,6 +41,8 @@ rules:
 path_constraints:
   - name: no_stale
     path: [enforces]
+sections:
+  required: ["Context"]
 `)
 	loc := NewLocator(path, config.PresetSpec)
 
@@ -72,6 +74,9 @@ path_constraints:
 	t.Run("a section is located on its own key", func(t *testing.T) {
 		if got := loc.Section(SectionStatusValues); got.Line != 2 {
 			t.Errorf("line = %d, want the status_values key on line 2", got.Line)
+		}
+		if got := loc.Section(SectionSections); got.Line != 21 {
+			t.Errorf("line = %d, want the sections key on line 21", got.Line)
 		}
 	})
 

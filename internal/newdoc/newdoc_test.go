@@ -583,16 +583,38 @@ func TestEdgeBlockForAKind(t *testing.T) {
 		}
 	})
 
-	t.Run("an edge that requires an attribute is not written for the caller", func(t *testing.T) {
-		// The entry would be incomplete, and a creation has no value to put
-		// there: refusing beats handing back a document that fails validation.
+	t.Run("an edge that requires an attribute fails with ErrInvalidInput naming --edge-attr", func(t *testing.T) {
 		_, err := EdgeBlock(cfg, Request{Kind: config.KindClause, Supersedes: []string{"UZ-V-001"}})
 
-		if !errors.Is(err, model.ErrInvalidConfig) {
-			t.Fatalf("err = %v, want it to wrap model.ErrInvalidConfig", err)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("err = %v, want it to wrap ErrInvalidInput", err)
 		}
-		if !strings.Contains(err.Error(), config.AttrReason) {
-			t.Errorf("err = %v, want it to name the required attribute", err)
+		if !strings.Contains(err.Error(), config.AttrReason) || !strings.Contains(err.Error(), "--edge-attr") {
+			t.Errorf("err = %v, want it to name the required attribute and --edge-attr", err)
+		}
+	})
+
+	t.Run("supplying the required attribute writes the mapping entry and omits its stub", func(t *testing.T) {
+		got, err := EdgeBlock(cfg, Request{
+			Kind:       config.KindClause,
+			Supersedes: []string{"UZ-V-001"},
+			Edges:      []EdgeRef{{Type: config.EdgeAbout.String(), Ref: "topic/evidence"}},
+			EdgeAttrs:  []EdgeAttr{{EdgeType: config.EdgeSupersedes.String(), Key: config.AttrReason, Value: "conflict"}},
+		})
+		if err != nil {
+			t.Fatalf("EdgeBlock: %v", err)
+		}
+		want := "supersedes:\n" +
+			"  - {ref: \"UZ-V-001\", reason: \"conflict\"}\n" +
+			"about:\n" +
+			"  - \"topic/evidence\"\n" +
+			"# premise:\n#   - <premise>\n" +
+			"# rationale:\n#   - <principle>\n" +
+			"# counterexample:\n#   - <pm>\n" +
+			"# excepts:\n#   - {ref: <clause>, scope: <string>}\n" +
+			"# interop:\n#   - <clause>\n"
+		if got != want {
+			t.Errorf("EdgeBlock =\n%s\nwant:\n%s", got, want)
 		}
 	})
 
@@ -707,6 +729,348 @@ func TestNewPlanForAKind(t *testing.T) {
 
 		if !errors.Is(err, model.ErrUnknownID) {
 			t.Fatalf("err = %v, want it to wrap model.ErrUnknownID", err)
+		}
+	})
+}
+
+func TestFlagParsers(t *testing.T) {
+	t.Run("ParseEdgeFlag", func(t *testing.T) {
+		got, err := ParseEdgeFlag("about=topic/evidence")
+		if err != nil {
+			t.Fatalf("ParseEdgeFlag: %v", err)
+		}
+		if got != (EdgeRef{Type: "about", Ref: "topic/evidence"}) {
+			t.Errorf("got = %+v", got)
+		}
+		for _, bad := range []string{"", "about", "=0001", "about="} {
+			if _, err := ParseEdgeFlag(bad); !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("ParseEdgeFlag(%q) err = %v, want ErrInvalidInput", bad, err)
+			}
+		}
+	})
+
+	t.Run("ParseEdgeAttrFlag", func(t *testing.T) {
+		tests := []struct {
+			raw  string
+			want EdgeAttr
+		}{
+			{
+				raw:  "supersedes.reason=conflict",
+				want: EdgeAttr{EdgeType: "supersedes", Key: "reason", Value: "conflict"},
+			},
+			{
+				raw:  "supersedes@UZ-V-001.reason=vocabulary",
+				want: EdgeAttr{EdgeType: "supersedes", Ref: "UZ-V-001", Key: "reason", Value: "vocabulary"},
+			},
+			{
+				raw:  "measures@interp/UZ-V-001@2026-08-01.agreement=0.95",
+				want: EdgeAttr{EdgeType: "measures", Ref: "interp/UZ-V-001@2026-08-01", Key: "agreement", Value: "0.95"},
+			},
+			{
+				raw:  "excepts@v1.2.scope=a=b, c",
+				want: EdgeAttr{EdgeType: "excepts", Ref: "v1.2", Key: "scope", Value: "a=b, c"},
+			},
+		}
+		for _, tt := range tests {
+			got, err := ParseEdgeAttrFlag(tt.raw)
+			if err != nil {
+				t.Fatalf("ParseEdgeAttrFlag(%q): %v", tt.raw, err)
+			}
+			if got != tt.want {
+				t.Errorf("ParseEdgeAttrFlag(%q) = %+v, want %+v", tt.raw, got, tt.want)
+			}
+		}
+		for _, bad := range []string{"", "supersedes.reason", "supersedes=conflict", ".reason=x", "supersedes.=x", "supersedes@.reason=x", "@0001.reason=x", "supersedes.reason="} {
+			if _, err := ParseEdgeAttrFlag(bad); !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("ParseEdgeAttrFlag(%q) err = %v, want ErrInvalidInput", bad, err)
+			}
+		}
+	})
+
+	t.Run("ParseRetractFlag", func(t *testing.T) {
+		got, err := ParseRetractFlag("0002,depends-on,0001")
+		if err != nil {
+			t.Fatalf("ParseRetractFlag: %v", err)
+		}
+		if got != (Retraction{From: "0002", Edge: "depends-on", To: "0001"}) {
+			t.Errorf("got = %+v", got)
+		}
+		for _, bad := range []string{"", "0001,depends-on", "0001,depends-on,0002,extra", ",depends-on,0002", "0001,,0002", "0001,depends-on,"} {
+			if _, err := ParseRetractFlag(bad); !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("ParseRetractFlag(%q) err = %v, want ErrInvalidInput", bad, err)
+			}
+		}
+	})
+}
+
+func TestEdgeBlockGenericAttrsAndRetracts(t *testing.T) {
+	t.Run("per-ref attr overrides type-wide attr regardless of flag order and keys are sorted", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.Edges = append(cfg.Edges, config.EdgeSpec{
+			Name:      "measures",
+			Key:       "measures",
+			Direction: config.DirectionForward,
+			Attrs: map[string]config.EdgeAttrSpec{
+				"model":     {Required: true, Type: config.AttrTypeString},
+				"agreement": {Required: true, Type: config.AttrTypeNumber},
+				"expires":   {Type: config.AttrTypeDate},
+			},
+		})
+		got, err := EdgeBlock(cfg, Request{
+			Edges: []EdgeRef{
+				{Type: "measures", Ref: "1"},
+				{Type: "measures", Ref: "2"},
+				{Type: "depends-on", Ref: "3"},
+			},
+			EdgeAttrs: []EdgeAttr{
+				// Put per-ref before type-wide to confirm per-ref still wins.
+				{EdgeType: "measures", Ref: "2", Key: "model", Value: "opus, v2: strict"},
+				{EdgeType: "measures", Key: "model", Value: "sonnet"},
+				{EdgeType: "measures", Key: "agreement", Value: "0.94"},
+				{EdgeType: "measures", Ref: "0001", Key: "expires", Value: "2026-12-31"},
+			},
+			Retracts: []Retraction{
+				{From: "4", Edge: "depends-on", To: "3"},
+				{From: "2", Edge: "supersedes", To: "1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("EdgeBlock: %v", err)
+		}
+		want := "depends-on:\n" +
+			"  - \"0003\"\n" +
+			"measures:\n" +
+			"  - {ref: \"0001\", agreement: 0.94, expires: \"2026-12-31\", model: \"sonnet\"}\n" +
+			"  - {ref: \"0002\", agreement: 0.94, model: \"opus, v2: strict\"}\n" +
+			"retracts:\n" +
+			"  - {from: \"0004\", edge: depends-on, to: \"0003\"}\n" +
+			"  - {from: \"0002\", edge: supersedes, to: \"0001\"}\n"
+		if got != want {
+			t.Errorf("EdgeBlock =\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("invalid inputs return ErrInvalidInput naming the relevant flag", func(t *testing.T) {
+		cfg := testKindConfig()
+		tests := []struct {
+			name     string
+			req      Request
+			wantFlag string
+		}{
+			{
+				name:     "unknown edge via --edge",
+				req:      Request{Kind: config.KindClause, Edges: []EdgeRef{{Type: "bogus", Ref: "UZ-V-001"}}},
+				wantFlag: "--edge",
+			},
+			{
+				name:     "unknown edge via --edge-attr",
+				req:      Request{Kind: config.KindClause, EdgeAttrs: []EdgeAttr{{EdgeType: "bogus", Key: "reason", Value: "conflict"}}},
+				wantFlag: "--edge-attr",
+			},
+			{
+				name: "unknown attribute on attributed edge",
+				req: Request{
+					Kind:       config.KindClause,
+					Supersedes: []string{"UZ-V-001"},
+					EdgeAttrs:  []EdgeAttr{{EdgeType: "supersedes", Key: "bogus", Value: "x"}},
+				},
+				wantFlag: "--edge-attr",
+			},
+			{
+				name: "attribute on edge declaring no attributes",
+				req: Request{
+					Kind:      config.KindClause,
+					Edges:     []EdgeRef{{Type: "about", Ref: "topic/evidence"}},
+					EdgeAttrs: []EdgeAttr{{EdgeType: "about", Key: "reason", Value: "x"}},
+				},
+				wantFlag: "--edge-attr",
+			},
+			{
+				name: "invalid one_of value",
+				req: Request{
+					Kind:       config.KindClause,
+					Supersedes: []string{"UZ-V-001"},
+					EdgeAttrs:  []EdgeAttr{{EdgeType: "supersedes", Key: "reason", Value: "not-in-vocab"}},
+				},
+				wantFlag: "--edge-attr",
+			},
+			{
+				name: "invalid number value",
+				req: Request{
+					Kind:  config.KindMeasure,
+					Edges: []EdgeRef{{Type: "measures", Ref: "UZ-V-001"}},
+					EdgeAttrs: []EdgeAttr{
+						{EdgeType: "measures", Key: "agreement", Value: "high"},
+						{EdgeType: "measures", Key: "model", Value: "sonnet"},
+					},
+				},
+				wantFlag: "--edge-attr",
+			},
+			{
+				name: "edge-attr for unrequested edge",
+				req: Request{
+					Kind:      config.KindClause,
+					EdgeAttrs: []EdgeAttr{{EdgeType: "supersedes", Key: "reason", Value: "conflict"}},
+				},
+				wantFlag: "--edge",
+			},
+			{
+				name: "per-ref attr for ref not requested on edge",
+				req: Request{
+					Kind:       config.KindClause,
+					Supersedes: []string{"UZ-V-001"},
+					EdgeAttrs: []EdgeAttr{
+						{EdgeType: "supersedes", Key: "reason", Value: "conflict"},
+						{EdgeType: "supersedes", Ref: "UZ-V-002", Key: "reason", Value: "vocabulary"},
+					},
+				},
+				wantFlag: "--edge-attr",
+			},
+			{
+				name:     "retract unknown edge",
+				req:      Request{Retracts: []Retraction{{From: "UZ-V-001", Edge: "bogus", To: "UZ-V-002"}}},
+				wantFlag: "--retract",
+			},
+			{
+				name:     "retract non-id-shaped from",
+				req:      Request{Retracts: []Retraction{{From: "not-an-id", Edge: "supersedes", To: "UZ-V-002"}}},
+				wantFlag: "--retract",
+			},
+			{
+				name:     "retract non-id-shaped to",
+				req:      Request{Retracts: []Retraction{{From: "UZ-V-001", Edge: "supersedes", To: "not-an-id"}}},
+				wantFlag: "--retract",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := EdgeBlock(cfg, tt.req)
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("err = %v, want ErrInvalidInput", err)
+				}
+				if !strings.Contains(err.Error(), tt.wantFlag) {
+					t.Errorf("err = %q, want it to mention %q", err.Error(), tt.wantFlag)
+				}
+			})
+		}
+	})
+}
+
+func TestSingleKindIDPattern(t *testing.T) {
+	cfg := config.ADRPreset()
+	cfg.Dir = "docs/rfc"
+	cfg.IDWidth = 0
+	cfg.ID = `^RFC-\d{3}$`
+	g := &model.Graph{Nodes: map[model.ID]*model.Node{}}
+	date := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("missing id returns ErrInvalidInput naming --id", func(t *testing.T) {
+		_, err := NewPlan(g, cfg, Request{Title: "Adopt HTTP/3", Date: date})
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("err = %v, want ErrInvalidInput", err)
+		}
+		if !strings.Contains(err.Error(), "--id") {
+			t.Errorf("err = %q, want --id", err.Error())
+		}
+	})
+
+	t.Run("id failing pattern is refused", func(t *testing.T) {
+		_, err := NewPlan(g, cfg, Request{ID: "0001", Title: "Adopt HTTP/3", Date: date})
+		if !errors.Is(err, model.ErrUnknownID) {
+			t.Fatalf("err = %v, want ErrUnknownID", err)
+		}
+	})
+
+	t.Run("valid id writes <id>.md with frontmatter id", func(t *testing.T) {
+		plan, err := NewPlan(g, cfg, Request{ID: "RFC-001", Title: "Adopt HTTP/3", Date: date})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if plan.ID != "RFC-001" {
+			t.Errorf("ID = %q, want RFC-001", plan.ID)
+		}
+		if want := filepath.Join("docs", "rfc", "RFC-001.md"); plan.Path != want {
+			t.Errorf("Path = %q, want %q", plan.Path, want)
+		}
+		if !strings.Contains(string(plan.Content), "---\nid: RFC-001\ntitle: Adopt HTTP/3\n") {
+			t.Errorf("Content =\n%s\nwant id: RFC-001 in frontmatter", plan.Content)
+		}
+	})
+
+	t.Run("slash-bearing single-kind id uses base name for file and full id in frontmatter", func(t *testing.T) {
+		slashCfg := cfg
+		slashCfg.ID = `^rfc/[a-z0-9-]+$`
+		plan, err := NewPlan(g, slashCfg, Request{ID: "rfc/http3", Title: "Adopt HTTP/3", Date: date})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if want := filepath.Join("docs", "rfc", "http3.md"); plan.Path != want {
+			t.Errorf("Path = %q, want %q", plan.Path, want)
+		}
+		if !strings.Contains(string(plan.Content), "id: rfc/http3\n") {
+			t.Errorf("Content =\n%s\nwant id: rfc/http3 in frontmatter", plan.Content)
+		}
+	})
+}
+
+func TestRequiredSectionsSkeleton(t *testing.T) {
+	date := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("single-kind emits first pipe alternative at default level 2 in order", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.Dir = "docs/adr"
+		cfg.Sections = &config.SectionsSpec{
+			Required: []string{"コンテキスト", "決定", "検討した代替案|代替案と棄却理由", "影響とトレードオフ|帰結"},
+			Ordered:  true,
+		}
+		plan, err := NewPlan(&model.Graph{Nodes: map[model.ID]*model.Node{}}, cfg, Request{Title: "Adopt DocDag", Date: date})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		wantBody := "\n# Adopt DocDag\n\n## コンテキスト\n\n## 決定\n\n## 検討した代替案\n\n## 影響とトレードオフ\n"
+		if !strings.HasSuffix(string(plan.Content), "---\n"+wantBody) {
+			t.Errorf("Content =\n%s\nwant suffix:\n%s", plan.Content, "---\n"+wantBody)
+		}
+	})
+
+	t.Run("multi-kind emits headings at the configured heading level", func(t *testing.T) {
+		cfg := testKindConfig()
+		clause := cfg.Kinds[config.KindClause]
+		clause.Sections = &config.SectionsSpec{
+			Required: []string{"Statement", "Rationale | Motivation"},
+			Level:    3,
+			Ordered:  true,
+		}
+		cfg.Kinds[config.KindClause] = clause
+
+		plan, err := NewPlan(&model.Graph{Nodes: map[model.ID]*model.Node{}}, cfg, Request{
+			Kind: config.KindClause, ID: "UZ-V-007", Title: "Record seeds", Date: date,
+		})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		wantBody := "\n# Record seeds\n\n### Statement\n\n### Rationale\n"
+		if !strings.HasSuffix(string(plan.Content), "---\n"+wantBody) {
+			t.Errorf("Content =\n%s\nwant suffix:\n%s", plan.Content, "---\n"+wantBody)
+		}
+	})
+
+	t.Run("configured template wins over sections skeleton", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.md")
+		const custom = "---\ntitle: {{ .Title }}\n---\n\n# {{ .Title }}\n\nCustom body.\n"
+		if err := os.WriteFile(path, []byte(custom), 0o644); err != nil {
+			t.Fatalf("write template: %v", err)
+		}
+		cfg := config.ADRPreset()
+		cfg.Template = path
+		cfg.Sections = &config.SectionsSpec{Required: []string{"Context"}}
+
+		got, err := LoadTemplate(cfg)
+		if err != nil {
+			t.Fatalf("LoadTemplate: %v", err)
+		}
+		if got != custom {
+			t.Errorf("LoadTemplate = %q, want configured template %q", got, custom)
 		}
 	})
 }

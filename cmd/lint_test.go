@@ -306,3 +306,100 @@ rules:
 		assertExit(t, run(t, "new", "--config", config, "--dir", docs), 2)
 	})
 }
+
+func TestLintAllowSuppression(t *testing.T) {
+	t.Run("allow: [subsumed] on the reported narrow rule suppresses subsumed_rule", func(t *testing.T) {
+		cfgPath, docs := lintCorpus(t, `preset: adr
+rules:
+  - name: wide_rule
+    severity: warn
+    when:
+      attr:
+        status:
+          eq: accepted
+    message: wide
+  - name: narrow_rule
+    severity: warn
+    when:
+      not_inbound: supersedes
+      attr:
+        status:
+          eq: accepted
+    message: narrow
+    lint:
+      allow: [subsumed]
+`)
+		got := run(t, "lint", "--config", cfgPath, "--dir", docs)
+		assertExit(t, got, 0)
+		assertLines(t, "lint", lines(got.stdout), []string{"OK: no lint findings"})
+	})
+
+	t.Run("allow: [shadowed] on the reported narrow rule suppresses shadowed_rule", func(t *testing.T) {
+		cfgPath, docs := lintCorpus(t, `preset: adr
+rules:
+  - name: wide_rule
+    severity: warn
+    when:
+      attr:
+        status:
+          eq: accepted
+    message: wide
+  - name: narrow_rule
+    severity: error
+    when:
+      not_inbound: supersedes
+      attr:
+        status:
+          eq: accepted
+    message: narrow
+    lint:
+      allow: [shadowed]
+`)
+		got := run(t, "lint", "--config", cfgPath, "--dir", docs)
+		assertExit(t, got, 0)
+		assertLines(t, "lint", lines(got.stdout), []string{"OK: no lint findings"})
+	})
+
+	t.Run("without lint.allow overlap findings are still reported", func(t *testing.T) {
+		cfgPath, docs := lintCorpus(t, `preset: adr
+rules:
+  - name: wide_rule
+    severity: warn
+    when:
+      attr:
+        status:
+          eq: accepted
+    message: wide
+  - name: narrow_rule
+    severity: error
+    when:
+      not_inbound: supersedes
+      attr:
+        status:
+          eq: accepted
+    message: narrow
+`)
+		got := run(t, "lint", "--config", cfgPath, "--dir", docs)
+		assertExit(t, got, 2)
+		assertPrefixes(t, "lint", findingLines(got.stdout), []string{
+			"docdag.yaml:10: WARN shadowed_rule narrow_rule: fires only where wide_rule fires, which already reports at warn",
+		})
+	})
+
+	t.Run("lint.allow does not suppress other finding codes", func(t *testing.T) {
+		cfgPath, docs := lintCorpus(t, `preset: adr
+rules:
+  - name: everything
+    severity: warn
+    when: {}
+    message: fires on every document
+    lint:
+      allow: [subsumed, shadowed]
+`)
+		got := run(t, "lint", "--config", cfgPath, "--dir", docs)
+		assertExit(t, got, 2)
+		assertPrefixes(t, "lint", findingLines(got.stdout), []string{
+			"docdag.yaml:3: WARN tautological_rule everything: constrains nothing",
+		})
+	})
+}

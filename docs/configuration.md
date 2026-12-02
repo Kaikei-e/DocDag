@@ -11,6 +11,7 @@ out in full.
 - [The preset](#the-preset) — `adr`, the default, printed whole.
 - [The optional keys](#the-optional-keys) — every key a single-kind corpus may add.
 - [List replacement](#list-replacement) — what writing a list or a map does to the preset's.
+- [Extending a preset](#extending-a-preset) — adding or replacing named entries with `extend:`.
 - [Retracting an edge](#retracting-an-edge) — voiding a wrong typed edge on a frozen record.
 - [Kinds](#kinds) — several sorts of document in one corpus, each with an identity of its own.
 - [Edge attributes](#edge-attributes) — facts an edge entry carries beside the reference.
@@ -111,6 +112,8 @@ fail closed with line numbers. Status comparison is case-insensitive, and a valu
 Every other key is optional, and off unless the file says otherwise:
 
 ```yaml
+id: '^RFC-\d{3}$'              # single-kind identifier pattern (RE2); mutually exclusive with id_width and kinds
+supersede_note: "Superseded by [[{id}]] on {date}."  # appended to a superseded predecessor's body by `docdag new`
 acyclic_union: true            # also report a cycle that only the union of the acyclic types closes
 
 references:                    # reference-layer validation; without it the layer is unvalidated
@@ -155,6 +158,8 @@ rules:
       not:                                       # holds when this condition does not
         attr: { tags: { contains: explained } }
     message: "is retired, nothing supersedes it, and it carries no explained tag"
+    lint:
+      allow: [subsumed]        # suppress subsumed_rule or shadowed_rule for intentional specialization
 ```
 
 Two per-edge options opt into stricter or looser validation for individual relationships:
@@ -167,6 +172,20 @@ Two per-edge options opt into stricter or looser validation for individual relat
 - `require_mention` (`warn` or `error`; omitted by default): turns on `unmentioned_edge` for
   structured entries under this edge's `key:`, requiring the declaring document's body to reference
   each resolved target via a wikilink, Markdown link, or `references.pattern` link.
+- `id:` (single-kind corpora): an anchored Go RE2 regular expression describing the corpus's
+  identifier format, using the exact syntax of `kinds.<k>.id`. It cannot be combined with `kinds:`
+  or an explicit top-level `id_width:` (exit 3). When set, document identity comes from frontmatter
+  `id:` when present and otherwise the filename stem without `.md`, and `docdag new` requires
+  `--id` and names files `<id>.md` (or `<last-segment>.md` when the identifier carries `/`).
+- `supersede_note:` (empty/omitted disables): optional text appended after a blank line to the end
+  of a predecessor's body whenever `docdag new` rewrites its status to `superseded` (when the
+  successor opens in a binding status). Supports `{id}` (the successor's normalized identifier) and
+  `{date}` (`YYYY-MM-DD`); any other `{...}` placeholder or unmatched brace is a configuration
+  error (exit 3). Line endings (LF or CRLF) are preserved, and because the note is appended to the
+  body without adding ATX headings, it passes both `sections:` and `--immutable-since`.
+- `rules[].lint.allow`: list accepting `subsumed` and `shadowed` to suppress `subsumed_rule` or
+  `shadowed_rule` on a narrower rule that intentionally specializes a broader one. Any other token
+  is a configuration error (exit 3).
 
 ## List replacement
 
@@ -179,6 +198,41 @@ declare, and the `binding:` that named one of them: a projection over a vocabula
 replaced away cannot be evaluated. The two scalars behave as scalars do — writing `preset_version:`
 or `binding:` replaces the preset's value, leaving either out keeps it — which is why every section
 below that adds a key to a list prints the whole list it belongs to.
+
+## Extending a preset
+
+To add or replace individual entries without copying an entire preset list, write them under the
+top-level `extend:` block instead:
+
+```yaml
+preset: spec
+extend:
+  edges:
+    - {name: amends, key: amends, acyclic: true, direction: forward, from: [clause], to: [clause]}
+  rules:
+    - name: status_drift
+      severity: error
+      when: {inbound: supersedes, attr: {status: {not: superseded}}}
+      message: "has inbound supersedes but status is not superseded"
+  structural:
+    missing_frontmatter: error
+```
+
+`extend:` accepts seven keys: four named lists (`edges`, `rules`, `projections`, `path_constraints`,
+matched by `name`) and three named maps (`fields`, `kinds`, `structural`, matched by key).
+`derived_edges` is excluded because its entries have no `name`. Resolution runs in order:
+
+1. the inherited preset,
+2. top-level keys (wholesale replacement), then
+3. `extend:`.
+
+An entry whose name already exists replaces the whole base entry at its position (no field-level
+deep merge); a new name appends to lists or adds to maps. Combining a top-level collection key and
+`extend.<same key>` in the same file, duplicating names within an `extend:` list, or extending a
+base list that contains duplicate names is a configuration error (exit 3). Unresolved `docdag.yaml`
+files round-trip with `extend:` intact; `Merge` applies and clears it; and `docdag lint` locates
+`extend:` entries at their line in `docdag.yaml` while untouched preset entries keep `<preset:adr>`
+or `<preset:spec>`.
 
 ## Retracting an edge
 
@@ -447,10 +501,14 @@ for.
 
 The same vocabulary is what an edge spec's [`target:`](#target-conditions) writes, and there it sees
 only the target's own local condition: nesting `via` or another `target` inside it is not allowed,
-so the modal depth stays fixed at two — one edge, then a condition. That is the bar any future
-addition to the vocabulary is reviewed against: a word stays only if it keeps conditions inside the
-bisimulation-invariant fragment, which is what makes a rule a question about a document's
-neighbourhood rather than a query language.
+and neither is referencing a projection whose modal depth exceeds 1 or that uses `via`/`via_inbound`.
+Across all projections and rules, `Config.Validate` enforces a maximum **modal depth of 2**: an
+attribute-only condition has depth 0, an edge degree clause (`inbound`/`outbound`/`not_inbound`/
+`not_outbound`) has depth 1, and a `via`/`via_inbound` clause has depth `1 + max(referenced projection
+depths)`. Exceeding depth 2 in a projection or rule is a configuration error (exit 3). That is the
+bar any future addition to the vocabulary is reviewed against: a word stays only if it keeps
+conditions inside the bisimulation-invariant fragment, which is what makes a rule a question about
+a document's neighbourhood rather than a query language.
 
 ```yaml
 rules:
@@ -561,11 +619,12 @@ Projections are readable inside a target condition, like anywhere else attribute
 `attr: {effective_must: {eq: "true"}}` asks that the target be binding under whatever the corpus
 means by binding.
 
-What a target condition may **not** carry is `via` or `via_inbound`. The condition is already one
-hop from the document that declared the edge, so a clause about the *target's* neighbours would be
-two, and the depth the vocabulary stays inside is fixed at two: an edge, then a local condition.
-Writing one, naming an undeclared edge under `leaf_of:`, or writing a `target:` that constrains
-nothing is a configuration error (exit 3).
+What a target condition may **not** carry is `via` or `via_inbound`, or an `attr:` check on a
+projection whose modal depth exceeds 1 or that uses `via`/`via_inbound`. The condition is already
+one hop from the document that declared the edge, so a clause or projection reaching another hop
+from the target would exceed depth 2, and the depth the vocabulary stays inside is fixed at two: an
+edge, then a local condition. Writing one, naming an undeclared edge under `leaf_of:`, or writing a
+`target:` that constrains nothing is a configuration error (exit 3).
 
 ### Recommending it for the `adr` preset
 
@@ -769,9 +828,15 @@ whole pipeline; the flag wins where both are written, and a day that is not a da
 runs. Detecting an expiry as it happens is a scheduled run that says so — `--as-of $(date -I)`,
 which [ci.md](ci.md#periodic-runs) writes out.
 
-`--at <rev>` is the other axis: it reads every managed document from a revision instead of from the
-working tree. The two are independent — the valid time of a temporal database and its transaction
-time — so combining them asks what the vault at that revision said was in force on that day:
+`--at <rev>` is the other axis: it reads the corpus snapshot at `<rev>` instead of from the working
+tree. When `--config` is not explicitly given, `--at <rev>` resolves `<rev>:docdag.yaml` at that
+revision (falling back to the working-tree configuration with a note on stderr if `<rev>` holds no
+`docdag.yaml`, and failing closed with exit 3 if `<rev>:docdag.yaml` is invalid); passing
+`--config <path>` uses the named file instead. On `validate --at <rev>` and `lint --corpus --at
+<rev>`, the default `--as-of` day is `<rev>`'s committer date rather than `HEAD`'s. (`docdag diff
+<base>` still evaluates both sides under the target configuration.) The two axes are independent —
+the valid time of a temporal database and its transaction time — so combining them asks what the
+vault at that revision said was in force on that day:
 
 ```console
 $ docdag query --binding --at v1.2.0 --as-of 2026-06-01
@@ -853,10 +918,11 @@ Sections configuration turns on two structural checks:
 
 Headings inside fenced code blocks are ignored.
 
-Frontmatter status is the authoritative status of a record. Under `--immutable-since`, the existing
-body lines of a frozen document cannot be rewritten, so a prose `## Status` section keeps saying what
-it said when the record was accepted; appending a line at the end of the body is permitted and is the
-way to annotate a superseded record.
+Frontmatter `status:` (the configured `status_field:`) is the authoritative lifecycle status of a
+record; DocDag never parses or edits prose sections such as `## Status`. Under `--immutable-since`,
+the existing body lines of a frozen document cannot be rewritten, so a prose `## Status` section
+keeps saying what it said when the record was accepted; appending a line at the end of the body is
+permitted and is the way to annotate a superseded record (see `supersede_note:` above).
 
 In a multi-kind corpus, `sections:` can be declared at the top level as a default, or per kind under `kinds.<name>.sections` to override the top-level specification.
 
@@ -1226,12 +1292,13 @@ Set `template: <path>` to replace the document template `docdag new` uses, and `
 what it names the result — the template must carry `{id}`, may carry `{slug}`, and may not carry a
 path separator.
 
-A kind that declares an `id:` pattern names its files after the identifier instead, and ignores the
-template: the pattern is the canonical spelling, and a file name whose stem the pattern accepts is
-what the reader turns back into identity, so a slug beside it would leave the name and the identity
-disagreeing. An identifier carrying a slash — `conform/uz-v-001` — is one no file name can hold, so
-its last segment names the file (`uz-v-001.md`) and the frontmatter `id:` carries the whole of it. A
-kind that declares no `id:` keeps the digit-run identity, and with it the `filename:` template.
+A kind that declares an `id:` pattern — or a single-kind corpus declaring top-level `id:` — names
+its files after the identifier instead, and ignores the template: the pattern is the canonical
+spelling, and a file name whose stem the pattern accepts is what the reader turns back into identity,
+so a slug beside it would leave the name and the identity disagreeing. An identifier carrying a
+slash — `conform/uz-v-001` — is one no file name can hold, so its last segment names the file
+(`uz-v-001.md`) and the frontmatter `id:` carries the whole of it. A kind (or single-kind corpus)
+that declares no `id:` keeps the digit-run identity, and with it the `filename:` template.
 
 ## Structural escalation
 

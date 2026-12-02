@@ -447,25 +447,116 @@ func TestFieldUsageText(t *testing.T) {
 
 func TestFieldUsageRenderersPropagateWriterErrors(t *testing.T) {
 	usage := []graph.FieldUsage{{Field: "owner", Documents: 2, Deprecated: true}}
-	renderers := map[string]func(io.Writer, []graph.FieldUsage) error{
-		"text": FieldUsageText,
-		"json": FieldUsageJSON,
+	if err := FieldUsageText(failingWriter{}, usage); err == nil {
+		t.Error("FieldUsageText err = nil, want the write failure surfaced")
 	}
-	for name, write := range renderers {
-		t.Run(name, func(t *testing.T) {
-			if err := write(failingWriter{}, usage); err == nil {
-				t.Fatal("err = nil, want the write failure surfaced")
-			}
-		})
+	if err := FieldUsageJSON(failingWriter{}, usage, Header{}); err == nil {
+		t.Error("FieldUsageJSON err = nil, want the write failure surfaced")
 	}
 }
 
 func TestFieldUsageJSONWritesAnEmptyArrayRatherThanNull(t *testing.T) {
 	var buf bytes.Buffer
-	if err := FieldUsageJSON(&buf, nil); err != nil {
+	if err := FieldUsageJSON(&buf, nil, Header{}); err != nil {
 		t.Fatalf("FieldUsageJSON: %v", err)
 	}
 	if !strings.Contains(buf.String(), `"fields": []`) {
 		t.Fatalf("report = %s, want an empty array", buf.String())
+	}
+}
+
+func TestFieldUsageJSONHeader(t *testing.T) {
+	usage := []graph.FieldUsage{{Field: "owner", Documents: 2, Deprecated: true}}
+
+	t.Run("carries schema_version, preset_version and at", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FieldUsageJSON(&buf, usage, Header{PresetVersion: 3, At: "HEAD~1"}); err != nil {
+			t.Fatalf("FieldUsageJSON: %v", err)
+		}
+		got := buf.String()
+		wantPrefix := "{\n  \"schema_version\": 1,\n  \"preset_version\": 3,\n  \"at\": \"HEAD~1\",\n  \"fields\":"
+		if !strings.HasPrefix(strings.TrimSpace(got), wantPrefix) {
+			t.Fatalf("report = %s, want prefix %q", got, wantPrefix)
+		}
+		var report FieldUsageReport
+		if err := json.Unmarshal(buf.Bytes(), &report); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if report.SchemaVersion != FieldUsageSchemaVersion || report.PresetVersion != 3 || report.At != "HEAD~1" {
+			t.Errorf("header = %+v", report)
+		}
+	})
+
+	t.Run("omits empty optional header fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := FieldUsageJSON(&buf, usage, Header{}); err != nil {
+			t.Fatalf("FieldUsageJSON: %v", err)
+		}
+		got := buf.String()
+		for _, unwanted := range []string{"preset_version", "as_of", `"at"`} {
+			if strings.Contains(got, unwanted) {
+				t.Errorf("report = %s, want %s omitted", got, unwanted)
+			}
+		}
+		if !strings.HasPrefix(strings.TrimSpace(got), "{\n  \"schema_version\": 1,\n  \"fields\":") {
+			t.Errorf("report = %s, want schema_version first", got)
+		}
+	})
+}
+
+func TestStatsJSONHeader(t *testing.T) {
+	stats := graph.Statistics{Documents: 2, Binding: 1}
+
+	t.Run("carries schema_version, preset_version, as_of and at", func(t *testing.T) {
+		var buf bytes.Buffer
+		err := StatsJSON(&buf, stats, Header{PresetVersion: 3, AsOf: "2026-12-02", At: "origin/main"})
+		if err != nil {
+			t.Fatalf("StatsJSON: %v", err)
+		}
+		wantPrefix := "{\n  \"schema_version\": 1,\n  \"preset_version\": 3,\n  \"as_of\": \"2026-12-02\",\n  \"at\": \"origin/main\","
+		if !strings.HasPrefix(strings.TrimSpace(buf.String()), wantPrefix) {
+			t.Fatalf("report = %s, want prefix %q", buf.String(), wantPrefix)
+		}
+		var report StatsReport
+		if err := json.Unmarshal(buf.Bytes(), &report); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if report.SchemaVersion != StatsSchemaVersion || report.PresetVersion != 3 || report.AsOf != "2026-12-02" || report.At != "origin/main" {
+			t.Errorf("header = %+v", report)
+		}
+	})
+
+	t.Run("omits empty optional header fields", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := StatsJSON(&buf, stats, Header{}); err != nil {
+			t.Fatalf("StatsJSON: %v", err)
+		}
+		got := buf.String()
+		for _, unwanted := range []string{"preset_version", "as_of", `"at"`} {
+			if strings.Contains(got, unwanted) {
+				t.Errorf("report = %s, want %s omitted", got, unwanted)
+			}
+		}
+		if !strings.HasPrefix(strings.TrimSpace(got), "{\n  \"schema_version\": 1,\n  \"documents\": 2,") {
+			t.Errorf("report = %s, want schema_version before existing stats keys", got)
+		}
+	})
+}
+
+func TestCreatedPathJSONCarriesSchemaVersion(t *testing.T) {
+	var buf bytes.Buffer
+	if err := CreatedPath(&buf, "docs/adr/0004-new.md", true); err != nil {
+		t.Fatalf("CreatedPath: %v", err)
+	}
+	want := "{\n  \"schema_version\": 1,\n  \"path\": \"docs/adr/0004-new.md\"\n}\n"
+	if buf.String() != want {
+		t.Fatalf("output = %q, want %q", buf.String(), want)
+	}
+	var got Created
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.SchemaVersion != CreatedSchemaVersion || got.Path != "docs/adr/0004-new.md" {
+		t.Errorf("created = %+v", got)
 	}
 }

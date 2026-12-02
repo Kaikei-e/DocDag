@@ -74,7 +74,7 @@ func checkImmutableDir(repo *vcs.Repo, cfg config.Config, dir string, normalizer
 		if err != nil {
 			continue
 		}
-		committed, ok := closedDocument(cfg, was)
+		committed, ok := closedDocument(cfg, kind, was)
 		if !ok {
 			continue
 		}
@@ -109,22 +109,30 @@ func immutableID(normalizer config.IDNormalizer, kind, name string, was []byte) 
 	return normalizer.Normalize(stem)
 }
 
-// closedDocument decodes a committed file and reports it when its status closed
-// it to editing.
-func closedDocument(cfg config.Config, src []byte) (*parse.Document, bool) {
+// closedDocument decodes a committed file and reports it when the append-only
+// policy closes it to editing.
+func closedDocument(cfg config.Config, kind string, src []byte) (*parse.Document, bool) {
+	statusless := len(cfg.KindStatusValues(kind)) == 0
 	frontmatter, body, ok := parse.SplitFrontmatter(src)
 	if !ok {
+		if statusless {
+			return &parse.Document{Body: string(body)}, true
+		}
 		return nil, false
 	}
 	fm, err := parse.UnmarshalFrontmatter(frontmatter)
 	if err != nil {
 		return nil, false
 	}
+	if statusless {
+		// Kinds without a status vocabulary have no draft phase; a committed record is already closed.
+		return &parse.Document{Frontmatter: fm, Body: string(body)}, true
+	}
 	raw, ok := parse.Attr(fm, statusField(cfg))
 	if !ok {
 		return nil, false
 	}
-	status, _ := canonicalStatus(cfg, raw)
+	status, _ := canonicalKindStatus(cfg, kind, raw)
 	if !slices.ContainsFunc(immutableStatuses, func(closed string) bool { return strings.EqualFold(status, closed) }) {
 		return nil, false
 	}

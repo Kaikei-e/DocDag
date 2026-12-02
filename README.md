@@ -460,7 +460,9 @@ references:
 
 It asks for a date on every record, at least one tag where tags are written, the two MADR headings,
 no broken links in bodies, and a warning when a record claims to supersede another without ever
-mentioning it. After editing the file, check the rules and the corpus:
+mentioning it. Use `extend:` to add or replace named preset entries without copying whole lists,
+top-level `id:` for patterned single-kind identifiers, and `supersede_note:` to append a note to
+superseded predecessors. After editing the file, check the rules and the corpus:
 
 ```sh
 docdag lint && docdag validate
@@ -481,6 +483,9 @@ docdag prime
 # A record (by ID or file path), what it resolves to and its neighbourhood, capped at 400 tokens
 docdag context 0012 --budget 400 --format md
 
+# A specific section in full (never dropped; truncated with --budget 0 hint if large)
+docdag context 0012 --section Consequences
+
 # The decisions in force that touch one service (needs affected_services declared under fields:)
 docdag query --binding --where affected_services=contains:billing --fields id,title
 
@@ -489,8 +494,12 @@ docdag validate --touching docs/adr/0012-some-title.md
 ```
 
 This repository ships as a dual-native plugin for both **Claude Code** and **Antigravity (`agy`)**.
-It installs a shared skill, a `SessionStart` hook running `docdag prime`, non-blocking
-read guidance on managed paths, and edit-time validation (`validate --touching` / `lint`):
+It installs a shared skill (with pre-work and read-before-linking playbooks), thin `scripts/*.sh`
+shims delegating in-process to `docdag hook` (no `jq` required, with nested `docdag.yaml`
+discovery), a `SessionStart` hook running `docdag prime`, per-session/conversation deduplicated read
+and shell-probe (`grep`/`sed`/`cat`/`head`) guidance on managed paths (with optional
+`DOCDAG_HOOK_STRICT=1` enforcement for `Bash` in Claude Code), and edit-time validation
+(`validate --touching` / `lint`):
 
 ```sh
 # Claude Code
@@ -642,7 +651,7 @@ The field names and YAML tags of `config.Config` are the contract;
 ## Documentation
 
 - [docs/commands.md](docs/commands.md) — every command (`validate`, `lint`, `resolve`, `query`,
-  `context`, `prime`, `export`, `stats`, `diff`, `new`), its flags, exit codes and output formats.
+  `context`, `prime`, `export`, `stats`, `diff`, `new`, `hook`), its flags, exit codes and output formats.
 - [docs/configuration.md](docs/configuration.md) — the `docdag.yaml` reference and both presets in
   full.
 - [docs/checks.md](docs/checks.md) — one entry per finding: what triggers it and what clears it.

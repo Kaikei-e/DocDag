@@ -19,10 +19,11 @@ type GraphDiff struct {
 	Binding   BindingDelta
 }
 
-// EdgeDiff lists typed edges added and removed between base and target.
+// EdgeDiff lists typed edges added, removed, and attribute-changed between base and target.
 type EdgeDiff struct {
-	Added   []EdgeChange `json:"added"`
-	Removed []EdgeChange `json:"removed"`
+	Added   []EdgeChange     `json:"added"`
+	Removed []EdgeChange     `json:"removed"`
+	Changed []EdgeAttrChange `json:"changed,omitempty"`
 }
 
 // EdgeChange records an added or removed typed edge and its declaring location.
@@ -31,6 +32,16 @@ type EdgeChange struct {
 	From     model.ID       `json:"from"`
 	To       model.ID       `json:"to"`
 	Location model.Location `json:"-"`
+}
+
+// EdgeAttrChange records a typed edge present on both sides whose attributes changed.
+type EdgeAttrChange struct {
+	Type     model.EdgeType    `json:"type"`
+	From     model.ID          `json:"from"`
+	To       model.ID          `json:"to"`
+	Before   map[string]string `json:"before"`
+	After    map[string]string `json:"after"`
+	Location model.Location    `json:"-"`
 }
 
 // StatusChange records a document present on both sides whose status changed.
@@ -64,15 +75,27 @@ type BindingDelta struct {
 }
 
 // Diff compares base and target graphs under cfg on asOf, returning typed-edge
-// additions and removals (excluding reference-layer edges), status changes on
-// shared documents, document additions and removals, and the binding-set delta.
+// additions, removals, and attribute changes (excluding reference-layer edges),
+// status changes on shared documents, document additions and removals, and the
+// binding-set delta.
 func Diff(base, target *model.Graph, cfg config.Config, asOf time.Time) GraphDiff {
 	baseEdges := edgeMap(base.Edges)
 	targetEdges := edgeMap(target.Edges)
 
 	addedEdges := []EdgeChange{}
+	changedEdges := []EdgeAttrChange{}
 	for k, e := range targetEdges {
-		if _, ok := baseEdges[k]; ok {
+		if baseEdge, ok := baseEdges[k]; ok {
+			if !maps.Equal(baseEdge.Attrs, e.Attrs) {
+				changedEdges = append(changedEdges, EdgeAttrChange{
+					Type:     e.Type,
+					From:     e.From,
+					To:       e.To,
+					Before:   maps.Clone(baseEdge.Attrs),
+					After:    maps.Clone(e.Attrs),
+					Location: diffEdgeLocation(target, cfg, e, true),
+				})
+			}
 			continue
 		}
 		addedEdges = append(addedEdges, EdgeChange{
@@ -83,6 +106,7 @@ func Diff(base, target *model.Graph, cfg config.Config, asOf time.Time) GraphDif
 		})
 	}
 	slices.SortFunc(addedEdges, compareEdgeChange)
+	slices.SortFunc(changedEdges, compareEdgeAttrChange)
 
 	removedEdges := []EdgeChange{}
 	for k, e := range baseEdges {
@@ -148,6 +172,7 @@ func Diff(base, target *model.Graph, cfg config.Config, asOf time.Time) GraphDif
 		Edges: EdgeDiff{
 			Added:   addedEdges,
 			Removed: removedEdges,
+			Changed: changedEdges,
 		},
 		Status: statusChanges,
 		Documents: DocumentDiff{
@@ -200,9 +225,17 @@ func declaringNodeID(cfg config.Config, e model.Edge) model.ID {
 }
 
 func compareEdgeChange(a, b EdgeChange) int {
+	return compareEdgeIdentity(a.Type, a.From, a.To, b.Type, b.From, b.To)
+}
+
+func compareEdgeAttrChange(a, b EdgeAttrChange) int {
+	return compareEdgeIdentity(a.Type, a.From, a.To, b.Type, b.From, b.To)
+}
+
+func compareEdgeIdentity(tA model.EdgeType, fromA, toA model.ID, tB model.EdgeType, fromB, toB model.ID) int {
 	return cmp.Or(
-		cmp.Compare(a.Type, b.Type),
-		cmp.Compare(a.From, b.From),
-		cmp.Compare(a.To, b.To),
+		cmp.Compare(tA, tB),
+		cmp.Compare(fromA, fromB),
+		cmp.Compare(toA, toB),
 	)
 }

@@ -1398,3 +1398,572 @@ func TestResolveDirCaseSensitivity(t *testing.T) {
 		}
 	})
 }
+
+func TestMergeExtend(t *testing.T) {
+	t.Run("named lists replace in place and append new entries", func(t *testing.T) {
+		base := ADRPreset()
+		base.PathConstraints = []PathConstraint{
+			{Name: "pc1", Path: []string{"depends-on"}, Equals: PathEqualsNone},
+			{Name: "pc2", Path: []string{"supersedes"}, Equals: PathEqualsNone},
+		}
+		override := Config{
+			Extend: &ExtendSpec{
+				Edges: []EdgeSpec{
+					{Name: "depends-on", Key: "requires", Acyclic: true, Direction: DirectionForward},
+					{Name: "amends", Key: "amends", Direction: DirectionForward},
+				},
+				Rules: []Rule{
+					{
+						Name:     model.RuleStatusDrift,
+						Severity: model.SeverityWarn,
+						When:     Condition{Inbound: EdgeCondition{Edge: "supersedes"}},
+						Message:  "replaced drift",
+					},
+					{
+						Name:     "custom_rule",
+						Severity: model.SeverityWarn,
+						When:     Condition{Outbound: EdgeCondition{Edge: "amends"}},
+						Message:  "appended rule",
+					},
+				},
+				Projections: []ProjectionSpec{
+					{
+						Name: ProjectionAcceptedUnsuperseded,
+						When: Condition{Attr: map[string]AttrCondition{"status": testEq(StatusAccepted)}},
+					},
+					{
+						Name: "amended",
+						When: Condition{Inbound: EdgeCondition{Edge: "amends"}},
+					},
+				},
+				PathConstraints: []PathConstraint{
+					{Name: "pc1", Path: []string{"amends", "^supersedes"}, Equals: PathEqualsNone},
+					{Name: "pc3", Path: []string{"depends-on", "amends"}, SubsetOf: []string{"depends-on"}},
+				},
+			},
+		}
+
+		got := Merge(base, override)
+		if err := got.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if got.Extend != nil {
+			t.Fatalf("Extend = %+v, want nil after Merge", got.Extend)
+		}
+
+		wantEdges := []string{"supersedes", "depends-on", "amends"}
+		if gotNames := []string{got.Edges[0].Name, got.Edges[1].Name, got.Edges[2].Name}; !slices.Equal(gotNames, wantEdges) {
+			t.Fatalf("edge names = %v, want %v", gotNames, wantEdges)
+		}
+		if got.Edges[1].Key != "requires" {
+			t.Errorf("replaced edge key = %q, want requires", got.Edges[1].Key)
+		}
+
+		wantRules := []string{model.RuleStatusDrift, model.RuleSupersededOrphan, "custom_rule"}
+		if len(got.Rules) != len(wantRules) {
+			t.Fatalf("rules = %+v, want %d", got.Rules, len(wantRules))
+		}
+		for i, name := range wantRules {
+			if got.Rules[i].Name != name {
+				t.Errorf("rule[%d] = %q, want %q", i, got.Rules[i].Name, name)
+			}
+		}
+		if got.Rules[0].Severity != model.SeverityWarn || got.Rules[0].When.ViaInbound != nil {
+			t.Errorf("replaced rule = %+v, want whole-entry replacement without old fields", got.Rules[0])
+		}
+
+		if len(got.Projections) != 2 || got.Projections[0].Name != ProjectionAcceptedUnsuperseded || got.Projections[1].Name != "amended" {
+			t.Fatalf("projections = %+v, want replaced-in-place then appended", got.Projections)
+		}
+		if got.Projections[0].When.Not != nil {
+			t.Errorf("replaced projection = %+v, want whole-entry replacement", got.Projections[0])
+		}
+
+		wantPCs := []string{"pc1", "pc2", "pc3"}
+		if len(got.PathConstraints) != len(wantPCs) {
+			t.Fatalf("path_constraints = %+v, want %d", got.PathConstraints, len(wantPCs))
+		}
+		for i, name := range wantPCs {
+			if got.PathConstraints[i].Name != name {
+				t.Errorf("path_constraints[%d] = %q, want %q", i, got.PathConstraints[i].Name, name)
+			}
+		}
+		if !slices.Equal(got.PathConstraints[0].Path, []string{"amends", "^supersedes"}) {
+			t.Errorf("replaced path_constraint = %+v", got.PathConstraints[0])
+		}
+
+		// Base must stay untouched.
+		if base.Edges[1].Key != "depends-on" || len(base.Edges) != 2 || len(base.Rules) != 2 {
+			t.Fatalf("Merge mutated base: %+v", base)
+		}
+	})
+
+	t.Run("maps merge by key with whole-entry replacement", func(t *testing.T) {
+		base := SpecPreset()
+		base.Fields = map[string]FieldSpec{
+			"legacy": {Deprecated: true, MigrateTo: "new_field"},
+			"keep":   {Required: true},
+		}
+		base.Structural = map[string]model.Severity{
+			model.RuleMissingFrontmatter: model.SeverityError,
+		}
+		override := Config{
+			Extend: &ExtendSpec{
+				Kinds: map[string]KindSpec{
+					KindClause: {Dir: "custom/clauses", ID: IDClause},
+					"note":     {Dir: "spec/notes"},
+				},
+				Fields: map[string]FieldSpec{
+					"legacy": {Type: FieldTypeScalar},
+					"owner":  {Required: true},
+				},
+				Structural: map[string]model.Severity{
+					model.RuleUnmanagedFile: model.SeverityError,
+				},
+			},
+		}
+
+		got := Merge(base, override)
+		if err := got.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if got.Extend != nil {
+			t.Fatalf("Extend = %+v, want nil", got.Extend)
+		}
+		if len(got.Kinds) != len(base.Kinds)+1 {
+			t.Fatalf("kinds count = %d, want %d", len(got.Kinds), len(base.Kinds)+1)
+		}
+		if got.Kinds[KindClause].Dir != "custom/clauses" || got.Kinds[KindClause].Closed {
+			t.Errorf("replaced kind clause = %+v, want whole-entry replacement (Closed=false)", got.Kinds[KindClause])
+		}
+		if got.Kinds["note"].Dir != "spec/notes" {
+			t.Errorf("added kind note = %+v", got.Kinds["note"])
+		}
+		if got.Fields["legacy"].Deprecated || !got.Fields["keep"].Required || !got.Fields["owner"].Required {
+			t.Errorf("merged fields = %+v", got.Fields)
+		}
+		if got.Structural[model.RuleMissingFrontmatter] != model.SeverityError || got.Structural[model.RuleUnmanagedFile] != model.SeverityError {
+			t.Errorf("merged structural = %+v", got.Structural)
+		}
+		if !base.Kinds[KindClause].Closed || !base.Fields["legacy"].Deprecated || len(base.Structural) != 1 {
+			t.Errorf("Merge mutated base maps")
+		}
+	})
+
+	t.Run("retargets inherited rules and projections before applying extend", func(t *testing.T) {
+		override := Config{
+			StatusField: "state",
+			Extend: &ExtendSpec{
+				Rules: []Rule{{
+					Name:     "custom_reads_raw_status",
+					Severity: model.SeverityWarn,
+					When:     Condition{Attr: map[string]AttrCondition{"status": testEq("legacy")}},
+					Message:  "keeps its own attr key",
+				}},
+				Projections: []ProjectionSpec{{
+					Name: "custom_proj",
+					When: Condition{Attr: map[string]AttrCondition{"status": testEq("legacy")}},
+				}},
+			},
+		}
+
+		got := Merge(ADRPreset(), override)
+		if err := got.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		// Inherited rules and projections were retargeted onto "state".
+		if _, ok := got.Rules[0].When.Attr["state"]; !ok {
+			t.Errorf("inherited status_drift attr = %v, want state", got.Rules[0].When.Attr)
+		}
+		if _, ok := got.Rules[1].When.Attr["state"]; !ok {
+			t.Errorf("inherited superseded_orphan attr = %v, want state", got.Rules[1].When.Attr)
+		}
+		if _, ok := got.Projections[0].When.Attr["state"]; !ok {
+			t.Errorf("inherited projection attr = %v, want state", got.Projections[0].When.Attr)
+		}
+		// Extend entries were applied after retargeting, so their keys remain untouched.
+		if _, ok := got.Rules[2].When.Attr["status"]; !ok {
+			t.Errorf("extend rule attr = %v, want status untouched", got.Rules[2].When.Attr)
+		}
+		if _, ok := got.Projections[1].When.Attr["status"]; !ok {
+			t.Errorf("extend projection attr = %v, want status untouched", got.Projections[1].When.Attr)
+		}
+	})
+
+	t.Run("top-level edges replacement cooperates with extend projections", func(t *testing.T) {
+		override := Config{
+			Edges:        []EdgeSpec{{Name: "replaces", Key: "replaces", Acyclic: true, Direction: DirectionForward}},
+			Rules:        []Rule{},
+			DerivedEdges: []DerivedEdgeSpec{},
+			Extend: &ExtendSpec{
+				Projections: []ProjectionSpec{{
+					Name: ProjectionAcceptedUnsuperseded,
+					When: Condition{NotInbound: "replaces"},
+				}},
+			},
+		}
+
+		got := Merge(ADRPreset(), override)
+		if err := got.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if got.Binding != ProjectionAcceptedUnsuperseded {
+			t.Errorf("binding = %q, want %q preserved", got.Binding, ProjectionAcceptedUnsuperseded)
+		}
+		if len(got.Projections) != 1 || got.Projections[0].When.NotInbound != "replaces" {
+			t.Errorf("projections = %+v", got.Projections)
+		}
+	})
+
+	t.Run("Merge carries top-level ID and SupersedeNote", func(t *testing.T) {
+		got := Merge(ADRPreset(), Config{
+			ID:            `^RFC-\d{3}$`,
+			SupersedeNote: "Superseded by {id} on {date}.",
+		})
+		if got.ID != `^RFC-\d{3}$` {
+			t.Errorf("ID = %q, want ^RFC-\\d{3}$", got.ID)
+		}
+		if got.SupersedeNote != "Superseded by {id} on {date}." {
+			t.Errorf("SupersedeNote = %q", got.SupersedeNote)
+		}
+		kept := Merge(got, Config{})
+		if kept.ID != got.ID || kept.SupersedeNote != got.SupersedeNote {
+			t.Errorf("empty override dropped ID/SupersedeNote: %+v", kept)
+		}
+	})
+}
+
+func TestExtendErrors(t *testing.T) {
+	t.Run("same-file conflict between top-level and extend", func(t *testing.T) {
+		tests := []struct {
+			name string
+			yaml string
+		}{
+			{
+				name: "edges",
+				yaml: "edges: []\nextend:\n  edges:\n    - {name: amends, key: amends, direction: forward}\n",
+			},
+			{
+				name: "rules",
+				yaml: "rules: []\nextend:\n  rules:\n    - {name: r, severity: warn, when: {inbound: supersedes}, message: m}\n",
+			},
+			{
+				name: "projections",
+				yaml: "projections: []\nextend:\n  projections:\n    - {name: p, when: {inbound: supersedes}}\n",
+			},
+			{
+				name: "path_constraints",
+				yaml: "path_constraints: []\nextend:\n  path_constraints:\n    - {name: pc, path: [supersedes], equals: none}\n",
+			},
+			{
+				name: "fields",
+				yaml: "fields: {}\nextend:\n  fields:\n    owner: {}\n",
+			},
+			{
+				name: "kinds",
+				yaml: "kinds: {}\nextend:\n  kinds:\n    clause: {dir: spec/clauses}\n",
+			},
+			{
+				name: "structural",
+				yaml: "structural: {}\nextend:\n  structural:\n    missing_frontmatter: error\n",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				file, err := LoadBytes([]byte(tt.yaml), "docdag.yaml")
+				if err != nil {
+					t.Fatalf("LoadBytes: %v", err)
+				}
+				if err := file.Validate(); !errors.Is(err, model.ErrInvalidConfig) {
+					t.Errorf("file.Validate = %v, want ErrInvalidConfig", err)
+				}
+				if err := Merge(ADRPreset(), file).Validate(); !errors.Is(err, model.ErrInvalidConfig) {
+					t.Errorf("Merge.Validate = %v, want ErrInvalidConfig", err)
+				}
+				if _, err := ResolveBytes([]byte(tt.yaml), Options{}); !errors.Is(err, model.ErrInvalidConfig) {
+					t.Errorf("ResolveBytes = %v, want ErrInvalidConfig", err)
+				}
+			})
+		}
+	})
+
+	t.Run("duplicate names inside one extend list", func(t *testing.T) {
+		tests := []struct {
+			name string
+			yaml string
+		}{
+			{
+				name: "extend.edges",
+				yaml: "extend:\n  edges:\n    - {name: amends, key: amends, direction: forward}\n    - {name: amends, key: amends2, direction: forward}\n",
+			},
+			{
+				name: "extend.rules",
+				yaml: "extend:\n  rules:\n    - {name: dup, severity: warn, when: {inbound: supersedes}, message: a}\n    - {name: dup, severity: error, when: {outbound: depends-on}, message: b}\n",
+			},
+			{
+				name: "extend.projections",
+				yaml: "extend:\n  projections:\n    - {name: dup, when: {inbound: supersedes}}\n    - {name: dup, when: {outbound: depends-on}}\n",
+			},
+			{
+				name: "extend.path_constraints",
+				yaml: "extend:\n  path_constraints:\n    - {name: dup, path: [supersedes], equals: none}\n    - {name: dup, path: [depends-on], equals: none}\n",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				if _, err := ResolveBytes([]byte(tt.yaml), Options{}); !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("ResolveBytes = %v, want ErrInvalidConfig", err)
+				}
+			})
+		}
+	})
+
+	t.Run("base list with duplicate names targeted by extend", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			base     func(*Config)
+			override Config
+		}{
+			{
+				name: "duplicate base edges",
+				base: func(c *Config) { c.Edges = append(c.Edges, c.Edges[0]) },
+				override: Config{Extend: &ExtendSpec{
+					Edges: []EdgeSpec{{Name: "amends", Key: "amends", Direction: DirectionForward}},
+				}},
+			},
+			{
+				name: "duplicate base rules",
+				base: func(c *Config) { c.Rules = append(c.Rules, c.Rules[0]) },
+				override: Config{Extend: &ExtendSpec{
+					Rules: []Rule{{Name: model.RuleStatusDrift, Severity: model.SeverityWarn, When: Condition{Inbound: EdgeCondition{Edge: "supersedes"}}, Message: "m"}},
+				}},
+			},
+			{
+				name: "duplicate base projections",
+				base: func(c *Config) { c.Projections = append(c.Projections, c.Projections[0]) },
+				override: Config{Extend: &ExtendSpec{
+					Projections: []ProjectionSpec{{Name: "extra", When: Condition{Inbound: EdgeCondition{Edge: "supersedes"}}}},
+				}},
+			},
+			{
+				name: "duplicate base path_constraints",
+				base: func(c *Config) {
+					pc := PathConstraint{Name: "dup", Path: []string{"supersedes"}, Equals: PathEqualsNone}
+					c.PathConstraints = []PathConstraint{pc, pc}
+				},
+				override: Config{Extend: &ExtendSpec{
+					PathConstraints: []PathConstraint{{Name: "dup", Path: []string{"depends-on"}, Equals: PathEqualsNone}},
+				}},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				base := ADRPreset()
+				tt.base(&base)
+				if err := Merge(base, tt.override).Validate(); !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("Merge.Validate = %v, want ErrInvalidConfig", err)
+				}
+			})
+		}
+	})
+
+	t.Run("derived_edges is not extendable", func(t *testing.T) {
+		src := "extend:\n  derived_edges:\n    - {field: status, pattern: '(\\S+)', edge: supersedes, direction: reverse}\n"
+		if _, err := LoadBytes([]byte(src), "docdag.yaml"); !errors.Is(err, model.ErrInvalidConfig) {
+			t.Fatalf("LoadBytes = %v, want ErrInvalidConfig", err)
+		}
+	})
+}
+
+func TestResolveTopLevelID(t *testing.T) {
+	t.Run("discovers documents matching single-kind id pattern", func(t *testing.T) {
+		root := testTree(t, map[string]string{
+			"docdag.yaml":         "id: '^RFC-\\d{3}$'\n",
+			"docs/adr/RFC-001.md": testDocument,
+		})
+
+		got, err := Resolve(Options{Root: root})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if got.ID != `^RFC-\d{3}$` {
+			t.Errorf("ID = %q, want ^RFC-\\d{3}$", got.ID)
+		}
+		if want := filepath.Join(root, "docs", "adr"); got.Dir != want {
+			t.Errorf("Dir = %q, want %q", got.Dir, want)
+		}
+		if got.Normalizer().Width() != 0 {
+			t.Errorf("Normalizer().Width() = %d, want 0", got.Normalizer().Width())
+		}
+	})
+
+	tests := []struct {
+		name string
+		yaml string
+	}{
+		{name: "id with explicit id_width", yaml: "id: '^RFC-\\d{3}$'\nid_width: 4\n"},
+		{name: "id with kinds", yaml: "id: '^RFC-\\d{3}$'\n" + testKindsFile},
+		{name: "id with extend.kinds", yaml: "id: '^RFC-\\d{3}$'\nextend:\n  kinds:\n    clause: {dir: spec/clauses}\n"},
+		{name: "id with spec preset", yaml: "preset: spec\nid: '^RFC-\\d{3}$'\n"},
+		{name: "extend.kinds with explicit id_width", yaml: "id_width: 6\nextend:\n  kinds:\n    clause: {dir: spec/clauses}\n"},
+		{name: "spec preset with explicit id_width", yaml: "preset: spec\nid_width: 6\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := testTree(t, map[string]string{"docdag.yaml": tt.yaml})
+			if _, err := Resolve(Options{Root: root}); !errors.Is(err, model.ErrInvalidConfig) {
+				t.Fatalf("Resolve = %v, want ErrInvalidConfig", err)
+			}
+			if _, err := ResolveBytes([]byte(tt.yaml), Options{Root: root}); !errors.Is(err, model.ErrInvalidConfig) {
+				t.Fatalf("ResolveBytes = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}
+
+func TestLoadBytes(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		label   string
+		wantErr string
+		check   func(t *testing.T, got Config)
+	}{
+		{
+			name: "empty payload decodes to zero config",
+			check: func(t *testing.T, got Config) {
+				if !reflect.DeepEqual(got, Config{}) {
+					t.Fatalf("got = %+v, want zero Config", got)
+				}
+			},
+		},
+		{
+			name: "decodes id, supersede_note, lint.allow and extend",
+			src: "preset: adr\nid: '^RFC-\\d{3}$'\nsupersede_note: 'Superseded by {id} on {date}.'\n" +
+				"extend:\n  rules:\n    - name: r\n      severity: warn\n      when: {inbound: supersedes}\n      message: m\n      lint:\n        allow: [subsumed]\n",
+			check: func(t *testing.T, got Config) {
+				if got.ID != `^RFC-\d{3}$` || got.SupersedeNote != "Superseded by {id} on {date}." {
+					t.Errorf("got ID=%q SupersedeNote=%q", got.ID, got.SupersedeNote)
+				}
+				if got.Extend == nil || len(got.Extend.Rules) != 1 || got.Extend.Rules[0].Lint == nil || !slices.Equal(got.Extend.Rules[0].Lint.Allow, []string{LintAllowSubsumed}) {
+					t.Errorf("got Extend = %+v", got.Extend)
+				}
+			},
+		},
+		{
+			name:    "invalid YAML includes source name",
+			src:     "id_width: [bad\n",
+			label:   "HEAD~1:docdag.yaml",
+			wantErr: "HEAD~1:docdag.yaml",
+		},
+		{
+			name:    "unknown field rejected",
+			src:     "referencs:\n  dangling: error\n",
+			label:   "v1:docdag.yaml",
+			wantErr: "referencs",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := LoadBytes([]byte(tt.src), tt.label)
+			if tt.wantErr != "" {
+				if !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("LoadBytes = %v, want ErrInvalidConfig", err)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err = %v, want mention of %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadBytes: %v", err)
+			}
+			if tt.check != nil {
+				tt.check(t, got)
+			}
+		})
+	}
+}
+
+func TestResolveBytes(t *testing.T) {
+	t.Run("does not require single-kind dir to exist in working tree", func(t *testing.T) {
+		root := t.TempDir()
+		src := []byte("preset: adr\ndir: absent/adr\nid_width: 6\nsupersede_note: 'Replaced by {id} on {date}'\n")
+
+		got, err := ResolveBytes(src, Options{Root: root, ConfigPath: "HEAD~1:docdag.yaml"})
+		if err != nil {
+			t.Fatalf("ResolveBytes: %v", err)
+		}
+		if want := filepath.Join(root, "absent", "adr"); got.Dir != want {
+			t.Errorf("Dir = %q, want %q", got.Dir, want)
+		}
+		if got.IDWidth != 6 || got.SupersedeNote != "Replaced by {id} on {date}" {
+			t.Errorf("got IDWidth=%d SupersedeNote=%q", got.IDWidth, got.SupersedeNote)
+		}
+		if len(got.Edges) != 2 || len(got.Rules) != 2 {
+			t.Errorf("preset defaults not applied: edges=%d rules=%d", len(got.Edges), len(got.Rules))
+		}
+	})
+
+	t.Run("omitted dir does not fail discovery on empty root", func(t *testing.T) {
+		got, err := ResolveBytes([]byte("preset: adr\n"), Options{Root: t.TempDir()})
+		if err != nil {
+			t.Fatalf("ResolveBytes: %v", err)
+		}
+		if got.Dir != "" {
+			t.Errorf("Dir = %q, want empty", got.Dir)
+		}
+	})
+
+	t.Run("opts.Dir overrides file dir without checking disk", func(t *testing.T) {
+		root := t.TempDir()
+		got, err := ResolveBytes([]byte("dir: old/dir\n"), Options{Root: root, Dir: "override/dir"})
+		if err != nil {
+			t.Fatalf("ResolveBytes: %v", err)
+		}
+		if want := filepath.Join(root, "override", "dir"); got.Dir != want {
+			t.Errorf("Dir = %q, want %q", got.Dir, want)
+		}
+	})
+
+	t.Run("roots multi-kind dirs without checking disk and clears extend", func(t *testing.T) {
+		root := t.TempDir()
+		src := []byte("preset: spec\nextend:\n  kinds:\n    note: {dir: absent/notes}\n")
+
+		got, err := ResolveBytes(src, Options{Root: root})
+		if err != nil {
+			t.Fatalf("ResolveBytes: %v", err)
+		}
+		if got.Extend != nil {
+			t.Errorf("Extend = %+v, want nil", got.Extend)
+		}
+		if want := filepath.Join(root, "absent", "notes"); got.Kinds["note"].Dir != want {
+			t.Errorf("note dir = %q, want %q", got.Kinds["note"].Dir, want)
+		}
+		if want := filepath.Join(root, "spec", "clauses"); got.Kinds[KindClause].Dir != want {
+			t.Errorf("clause dir = %q, want %q", got.Kinds[KindClause].Dir, want)
+		}
+	})
+
+	t.Run("rejects invalid configs identically to Resolve", func(t *testing.T) {
+		cases := []struct {
+			name string
+			src  string
+			opts Options
+		}{
+			{name: "unknown preset", src: "preset: nonexistent\n"},
+			{name: "opts.Dir beside kinds", src: testKindsFile, opts: Options{Dir: "docs/adr"}},
+			{name: "bad supersede_note placeholder", src: "supersede_note: '{title}'\n"},
+			{name: "bad rule lint token", src: "extend:\n  rules:\n    - {name: r, severity: warn, when: {inbound: supersedes}, message: m, lint: {allow: [bad]}}\n"},
+			{name: "extend conflict", src: "rules: []\nextend:\n  rules:\n    - {name: r, severity: warn, when: {inbound: supersedes}, message: m}\n"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := ResolveBytes([]byte(tc.src), tc.opts); !errors.Is(err, model.ErrInvalidConfig) {
+					t.Fatalf("ResolveBytes = %v, want ErrInvalidConfig", err)
+				}
+			})
+		}
+	})
+}

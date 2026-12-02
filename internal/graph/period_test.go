@@ -751,3 +751,256 @@ func TestATargetIsCheckedOnlyWhileItsDeclarerIsInForce(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckCyclesHonoursPeriods(t *testing.T) {
+	periodCfg := func(union bool) config.Config {
+		cfg := config.ADRPreset()
+		cfg.Period = &config.PeriodSpec{From: "date", Until: "expires"}
+		cfg.AcyclicUnion = union
+		return cfg
+	}
+
+	t.Run("non-supersedes cycle disappears when a member leaves force", func(t *testing.T) {
+		cfg := periodCfg(false)
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+			},
+			[]model.Edge{
+				testEdge("0001", "0002", config.EdgeDependsOn),
+				testEdge("0002", "0001", config.EdgeDependsOn),
+			},
+			nil,
+		)
+
+		testAssertSingleFinding(t, CheckCycles(g, cfg, testDayOf(t, "2026-05-31")), model.RuleCycle, model.SeverityError, "0001")
+		if got := CheckCycles(g, cfg, testDayOf(t, "2026-06-01")); len(got) != 0 {
+			t.Fatalf("CheckCycles after expiry = %+v, want none", got)
+		}
+		if got := testFindingsFor(Check(g, cfg, testDayOf(t, "2026-06-01")), model.RuleCycle); len(got) != 0 {
+			t.Fatalf("Check cycles after expiry = %+v, want none", got)
+		}
+	})
+
+	t.Run("union cycle ignores out-of-force depends-on but keeps supersedes", func(t *testing.T) {
+		cfg := periodCfg(true)
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+			},
+			[]model.Edge{
+				testEdge("0001", "0002", config.EdgeDependsOn),
+				testEdge("0002", "0001", config.EdgeSupersedes),
+			},
+			nil,
+		)
+
+		testAssertSingleFinding(t, CheckCycles(g, cfg, testDayOf(t, "2026-05-31")), model.RuleCycle, model.SeverityError, "0001")
+		if got := CheckCycles(g, cfg, testDayOf(t, "2026-06-01")); len(got) != 0 {
+			t.Fatalf("CheckCycles after depends-on source expired = %+v, want none", got)
+		}
+
+		// When only the supersedes source is out of force (not yet started),
+		// 0001 is still in force and supersedes still carries weight.
+		gSupersedesFuture := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2027-01-01"}),
+			},
+			[]model.Edge{
+				testEdge("0001", "0002", config.EdgeDependsOn),
+				testEdge("0002", "0001", config.EdgeSupersedes),
+			},
+			nil,
+		)
+		testAssertSingleFinding(t, CheckCycles(gSupersedesFuture, cfg, testDayOf(t, "2026-06-01")), model.RuleCycle, model.SeverityError, "0001")
+	})
+
+	t.Run("supersedes cycle always carries weight even when out of force", func(t *testing.T) {
+		cfg := periodCfg(false)
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+			},
+			[]model.Edge{
+				testEdge("0001", "0002", config.EdgeSupersedes),
+				testEdge("0002", "0001", config.EdgeSupersedes),
+			},
+			nil,
+		)
+
+		testAssertSingleFinding(t, CheckCycles(g, cfg, testDayOf(t, "2026-06-01")), model.RuleCycle, model.SeverityError, "0001")
+	})
+}
+
+func TestCheckCardinalityHonoursPeriods(t *testing.T) {
+	t.Run("max_inbound drops edges from out-of-force sources", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.Period = &config.PeriodSpec{From: "date", Until: "expires"}
+		cfg.Edges[1].MaxInbound = 1
+
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+				testNodeAttrs("0003", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+			},
+			[]model.Edge{
+				testEdge("0002", "0001", config.EdgeDependsOn),
+				testEdge("0003", "0001", config.EdgeDependsOn),
+			},
+			nil,
+		)
+
+		testAssertSingleFinding(t, CheckCardinality(g, cfg, testDayOf(t, "2026-05-31")), model.RuleCardinality, model.SeverityError, "0001")
+		if got := CheckCardinality(g, cfg, testDayOf(t, "2026-06-01")); len(got) != 0 {
+			t.Fatalf("CheckCardinality after 0003 expired = %+v, want none", got)
+		}
+		if got := testFindingsFor(Check(g, cfg, testDayOf(t, "2026-06-01")), model.RuleCardinality); len(got) != 0 {
+			t.Fatalf("Check cardinality after 0003 expired = %+v, want none", got)
+		}
+	})
+
+	t.Run("min_outbound and max_outbound are skipped for out-of-force documents", func(t *testing.T) {
+		cfg := config.SpecPreset()
+		g := Build([]*parse.Document{
+			testTopicDoc(testTopic),
+			testKindDoc(config.KindClause, "UZ-V-001", map[string]any{
+				config.FieldModality:      config.ModalityMAY,
+				config.DefaultStatusField: config.StatusAccepted,
+				config.FieldInForceFrom:   "2026-01-01",
+				config.FieldInForceUntil:  "2026-06-01",
+			}),
+		}, cfg)
+
+		testAssertSingleFinding(t, CheckCardinality(g, cfg, testDayOf(t, "2026-05-31")), model.RuleCardinality, model.SeverityError, "UZ-V-001")
+		if got := CheckCardinality(g, cfg, testDayOf(t, "2026-06-01")); len(got) != 0 {
+			t.Fatalf("CheckCardinality after expiry = %+v, want none", got)
+		}
+
+		// Even on supersedes (where edges carry weight), max_outbound is not
+		// enforced on an out-of-force document.
+		supCfg := config.ADRPreset()
+		supCfg.Period = &config.PeriodSpec{From: "date", Until: "expires"}
+		supCfg.Edges[0].MaxOutbound = 1
+		supCfg.Edges[0].MaxInbound = 1
+
+		gSup := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusSuperseded, map[string]any{"date": "2025-01-01"}),
+				testNodeAttrs("0002", config.StatusSuperseded, map[string]any{"date": "2025-01-01"}),
+				testNodeAttrs("0003", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+				testNodeAttrs("0004", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+			},
+			[]model.Edge{
+				testEdge("0003", "0001", config.EdgeSupersedes),
+				testEdge("0003", "0002", config.EdgeSupersedes),
+				testEdge("0004", "0001", config.EdgeSupersedes),
+			},
+			nil,
+		)
+
+		beforeIDs := testFindingIDs(CheckCardinality(gSup, supCfg, testDayOf(t, "2026-05-31")), model.RuleCardinality)
+		testAssertIDs(t, "before expiry", beforeIDs, testIDs("0001", "0003"))
+
+		// After 0003 expires, 0003's max_outbound is skipped, while 0001's
+		// max_inbound still counts both supersedes edges.
+		afterIDs := testFindingIDs(CheckCardinality(gSup, supCfg, testDayOf(t, "2026-06-01")), model.RuleCardinality)
+		testAssertIDs(t, "after expiry", afterIDs, testIDs("0001"))
+	})
+}
+
+func TestCheckExceptsStrictHonoursPeriods(t *testing.T) {
+	cfg := config.SpecPreset()
+	g := Build([]*parse.Document{
+		testTopicDoc(testTopic),
+		testClause("UZ-V-001", config.ModalityMAY, []string{testTopic}, map[string]any{
+			config.FieldInForceFrom:  "2026-01-01",
+			config.FieldInForceUntil: "2026-06-01",
+			config.EdgeExcepts.String(): []any{
+				map[string]any{config.EdgeRefKey: "UZ-V-002", config.AttrScope: "temporary"},
+			},
+		}),
+		testClause("UZ-V-002", config.ModalityMUST, []string{testTopic}, nil),
+	}, cfg)
+
+	testAssertSingleFinding(t, CheckExceptsStrict(g, cfg, testDayOf(t, "2026-05-31")), model.RuleExceptsStrict, model.SeverityError, "UZ-V-001")
+	if got := CheckExceptsStrict(g, cfg, testDayOf(t, "2026-06-01")); len(got) != 0 {
+		t.Fatalf("CheckExceptsStrict after expiry = %+v, want none", got)
+	}
+	if got := testFindingsFor(Check(g, cfg, testDayOf(t, "2026-06-01")), model.RuleExceptsStrict); len(got) != 0 {
+		t.Fatalf("Check excepts_strict after expiry = %+v, want none", got)
+	}
+}
+
+func TestCheckDerivedHonoursPeriods(t *testing.T) {
+	cfg := config.ADRPreset()
+	cfg.Period = &config.PeriodSpec{From: "date", Until: "expires"}
+	cfg.DerivedEdges = append(cfg.DerivedEdges, config.DerivedEdgeSpec{
+		Field:     "note",
+		Pattern:   `(?i)^depends on (\S+)`,
+		Edge:      config.EdgeDependsOn.String(),
+		Direction: config.DirectionForward,
+	})
+
+	t.Run("out-of-force non-supersedes derived edge is ignored", func(t *testing.T) {
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+			},
+			[]model.Edge{
+				testDerivedEdge("0001", "0002", config.EdgeDependsOn),
+				testEdge("0002", "0001", config.EdgeDependsOn),
+			},
+			nil,
+		)
+
+		before := CheckDerived(g, cfg, testDayOf(t, "2026-05-31"))
+		if len(testFindingsFor(before, model.RuleUnstructuredSupersedes)) != 1 || len(testFindingsFor(before, model.RuleDerivedConflict)) != 1 {
+			t.Fatalf("CheckDerived before expiry = %+v, want unstructured_supersedes and derived_conflict", before)
+		}
+		if got := CheckDerived(g, cfg, testDayOf(t, "2026-06-01")); len(got) != 0 {
+			t.Fatalf("CheckDerived after expiry = %+v, want none", got)
+		}
+		if got := testFindingsFor(Check(g, cfg, testDayOf(t, "2026-06-01")), model.RuleDerivedConflict); len(got) != 0 {
+			t.Fatalf("Check derived_conflict after expiry = %+v, want none", got)
+		}
+	})
+
+	t.Run("out-of-force structured edge does not cause derived_conflict", func(t *testing.T) {
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusAccepted, map[string]any{"date": "2026-01-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+			},
+			[]model.Edge{
+				testDerivedEdge("0001", "0002", config.EdgeDependsOn),
+				testEdge("0002", "0001", config.EdgeDependsOn),
+			},
+			nil,
+		)
+
+		after := CheckDerived(g, cfg, testDayOf(t, "2026-06-01"))
+		testAssertSingleFinding(t, after, model.RuleUnstructuredSupersedes, model.SeverityWarn, "0001")
+		if conflicts := testFindingsFor(after, model.RuleDerivedConflict); len(conflicts) != 0 {
+			t.Fatalf("derived_conflict = %+v, want none once contradicting structured edge is out of force", conflicts)
+		}
+	})
+
+	t.Run("supersedes derived edge always carries weight", func(t *testing.T) {
+		g := testGraph(
+			[]*model.Node{
+				testNodeAttrs("0001", config.StatusSuperseded, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+				testNodeAttrs("0002", config.StatusAccepted, map[string]any{"date": "2026-01-01", "expires": "2026-06-01"}),
+			},
+			[]model.Edge{testDerivedEdge("0002", "0001", config.EdgeSupersedes)},
+			nil,
+		)
+
+		testAssertSingleFinding(t, CheckDerived(g, cfg, testDayOf(t, "2026-06-01")), model.RuleUnstructuredSupersedes, model.SeverityWarn, "0001")
+	})
+}
