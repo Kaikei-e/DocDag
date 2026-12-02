@@ -1,6 +1,7 @@
 package brief
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -637,6 +638,8 @@ func TestApplyBudgetExplicitSectionTruncatesOverlongLineAtRuneBoundary(t *testin
 		t.Fatalf("parse: %v", err)
 	}
 	g := graph.Build(docs, cfg)
+	// The header line carries the path; a long OS temp dir would spend the budget before the body.
+	g.Nodes["0001"].Path = "0001-long.md"
 
 	limit := 50
 	b, err := Build(g, cfg, "0001", Options{Depth: 1, Section: "決定", Budget: limit})
@@ -685,9 +688,7 @@ func TestApplyBudgetExplicitSectionIgnoresNeighbourHeadersWhenSizingRef(t *testi
 	}
 	const neighbourCount = 12
 	for i := 2; i <= neighbourCount+1; i++ {
-		id := strings.ReplaceAll(filepath.Join(dir, "0000-neighbour.md"), "0000", string([]byte{
-			'0' + byte(i/1000), '0' + byte((i/100)%10), '0' + byte((i/10)%10), '0' + byte(i%10),
-		}))
+		id := filepath.Join(dir, fmt.Sprintf("%04d-neighbour.md", i))
 		// ~40 tokens per header line so 12 neighbours cost ~480 tokens in headers alone.
 		doc := "---\ntitle: 辺の合成に関する不変量と有効期間の射影規則を検査する長い日本語タイトルの記録\nstatus: accepted\ndate: 2026-09-02\ndepends-on:\n  - \"0001\"\n---\n\n# Neighbour\n\n## 決定\n\n隣接文書の決定本文。\n"
 		if err := os.WriteFile(id, []byte(doc), 0o600); err != nil {
