@@ -33,8 +33,12 @@ flowchart LR
 DocDag is one static binary, needs no configuration for a conventional ADR directory, and runs in
 one CI line. It is tested on real corpora as well as fixtures: it checks the decision records of
 [Alt](https://github.com/Kaikei-e/Alt) (over 1,000 ADRs),
-[PlectoProxy](https://github.com/Kaikei-e/PlectoProxy) and
-[MatrixWhale](https://github.com/Kaikei-e/MatrixWhale), and this repository's CI checks
+[PlectoProxy](https://github.com/Kaikei-e/PlectoProxy),
+[MatrixWhale](https://github.com/Kaikei-e/MatrixWhale),
+[LKAL](https://github.com/Kaikei-e/LKAL),
+[kisage](https://github.com/Kaikei-e/kisage),
+[modal-one](https://github.com/Kaikei-e/modal-one) and
+[Asatsuyu](https://github.com/Kaikei-e/Asatsuyu), and this repository's CI checks
 [its own](docs/ADR/).
 
 ![docdag validate reporting a status_drift error with its fix, passing once the fix is applied, then docdag context 0002 --budget 120 showing that 0002 was superseded by 0003 and quoting both decisions](docs/demo.svg)
