@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Kaikei-e/DocDag/config"
+	"github.com/Kaikei-e/DocDag/internal/parse"
 	"github.com/Kaikei-e/DocDag/model"
 )
 
@@ -388,10 +389,11 @@ depends-on:
 `
 
 	data := TemplateData{
-		ID:     "0007",
-		Title:  "Adopt content addressed cache keys",
-		Status: config.StatusProposed,
-		Date:   "2026-01-05",
+		ID:          "0007",
+		Title:       "Adopt content addressed cache keys",
+		Status:      config.StatusProposed,
+		Date:        "2026-01-05",
+		StatusBlock: "status: proposed\n",
 	}
 
 	tests := []struct {
@@ -411,11 +413,12 @@ depends-on:
 			name:     "the edge block sits inside the frontmatter",
 			template: DefaultTemplate,
 			data: TemplateData{
-				ID:        data.ID,
-				Title:     data.Title,
-				Status:    data.Status,
-				Date:      data.Date,
-				EdgeBlock: "supersedes:\n  - \"0004\"\ndepends-on:\n  - \"0003\"\n",
+				ID:          data.ID,
+				Title:       data.Title,
+				Status:      data.Status,
+				Date:        data.Date,
+				StatusBlock: data.StatusBlock,
+				EdgeBlock:   "supersedes:\n  - \"0004\"\ndepends-on:\n  - \"0003\"\n",
 			},
 			want: withEdges,
 		},
@@ -452,6 +455,45 @@ depends-on:
 			}
 			if string(got) != tt.want {
 				t.Errorf("Render =\n%s\nwant:\n%s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTitleBlock(t *testing.T) {
+	tests := []struct {
+		title string
+		want  string
+	}{
+		{title: "Adopt content addressed cache keys", want: "Adopt content addressed cache keys"},
+		{title: "接続プールを使う：共有", want: "接続プールを使う：共有"},
+		{title: `Adopt the "strangler fig" pattern`, want: `Adopt the "strangler fig" pattern`},
+		{title: "Use HTTP/2:h2c", want: "Use HTTP/2:h2c"},
+		{title: "Version 1.0", want: "Version 1.0"},
+		{title: "2026", want: "2026"},
+		{title: "Cache: keys", want: `"Cache: keys"`},
+		{title: "Keys:", want: `"Keys:"`},
+		{title: "Keys #2", want: `"Keys #2"`},
+		{title: "-5 is a valid offset", want: `"-5 is a valid offset"`},
+		{title: "@scope packages", want: `"@scope packages"`},
+		{title: `'Quoted' \ first`, want: `"'Quoted' \\ first"`},
+		{title: "True", want: `"True"`},
+		{title: "~", want: `"~"`},
+		{title: "a\nb", want: `"a\nb"`},
+		{title: "", want: `""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.title, func(t *testing.T) {
+			got := TemplateData{Title: tt.title}.TitleBlock()
+			if want := "title: " + tt.want + "\n"; got != want {
+				t.Fatalf("TitleBlock = %q, want %q", got, want)
+			}
+			fm, err := parse.UnmarshalFrontmatter([]byte(got))
+			if err != nil {
+				t.Fatalf("decode %q: %v", got, err)
+			}
+			if read, _ := parse.Attr(fm, config.KeyTitle); read != tt.title {
+				t.Errorf("reads back as %q, want %q", read, tt.title)
 			}
 		})
 	}
@@ -1071,6 +1113,86 @@ func TestRequiredSectionsSkeleton(t *testing.T) {
 		}
 		if got != custom {
 			t.Errorf("LoadTemplate = %q, want configured template %q", got, custom)
+		}
+	})
+}
+
+func TestNewPlanReadsTheDocumentBack(t *testing.T) {
+	date := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	templated := func(t *testing.T, cfg config.Config, template string) config.Config {
+		t.Helper()
+		cfg.Template = filepath.Join(t.TempDir(), "template.md")
+		if err := os.WriteFile(cfg.Template, []byte(template), 0o644); err != nil {
+			t.Fatalf("write template: %v", err)
+		}
+		return cfg
+	}
+	clauses := testKindGraph(map[string]string{"UZ-V-001": config.KindClause})
+	clause := Request{
+		Kind: config.KindClause, ID: "UZ-V-007", Title: "Record seeds", Date: date,
+		Supersedes: []string{"UZ-V-001"},
+		EdgeAttrs:  []EdgeAttr{{EdgeType: "supersedes", Key: "reason", Value: "conflict"}},
+	}
+	const header = "---\nid: {{ .ID }}\nkind: {{ .Kind }}\n{{ .TitleBlock }}{{ .StatusBlock }}date: {{ .Date }}\n"
+
+	t.Run("an edge written without its requested attribute is lost", func(t *testing.T) {
+		cfg := templated(t, testKindConfig(), header+"supersedes:\n  - {ref: UZ-V-001, reason: recurrence}\n---\n")
+		_, err := NewPlan(clauses, cfg, clause)
+		if !errors.Is(err, model.ErrInvalidConfig) {
+			t.Fatalf("err = %v, want it to wrap model.ErrInvalidConfig", err)
+		}
+		for _, want := range []string{"supersedes@UZ-V-001.reason=conflict", "{{ .EdgeBlock }}", cfg.Template} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to contain %q", err, want)
+			}
+		}
+	})
+
+	t.Run("an edge a template spells out itself is not lost", func(t *testing.T) {
+		cfg := templated(t, testKindConfig(), header+"supersedes:\n  - {ref: UZ-V-001, reason: conflict}\n---\n")
+		plan, err := NewPlan(clauses, cfg, clause)
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if len(plan.Warnings) != 0 {
+			t.Errorf("warnings = %q, want none", plan.Warnings)
+		}
+	})
+
+	t.Run("a reverse edge is read back from its own end", func(t *testing.T) {
+		cfg := config.ADRPreset()
+		cfg.Edges = append(cfg.Edges, config.EdgeSpec{Name: "enables", Key: "enabled-by", Direction: config.DirectionReverse})
+		plan, err := NewPlan(testGraph("0001"), cfg, Request{Title: "Record seeds", Date: date, Edges: []EdgeRef{{Type: "enables", Ref: "0001"}}})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if !strings.Contains(string(plan.Content), "enabled-by:\n  - \"0001\"\n") {
+			t.Errorf("content =\n%s\nwant the reverse edge", plan.Content)
+		}
+	})
+
+	t.Run("a day kept under another key is not lost", func(t *testing.T) {
+		cfg := templated(t, config.ADRPreset(), "---\n{{ .TitleBlock }}{{ .StatusBlock }}created: {{ .Date }}\n---\n")
+		plan, err := NewPlan(testGraph("0001"), cfg, Request{Title: "Record seeds", Date: date})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if len(plan.Warnings) != 0 {
+			t.Errorf("warnings = %q, want none", plan.Warnings)
+		}
+	})
+
+	t.Run("a document without frontmatter loses everything it could have said", func(t *testing.T) {
+		cfg := templated(t, config.ADRPreset(), "# {{ .Title }}\n")
+		plan, err := NewPlan(testGraph("0001"), cfg, Request{Title: "Record seeds", Date: date})
+		if err != nil {
+			t.Fatalf("NewPlan: %v", err)
+		}
+		if len(plan.Warnings) != 3 {
+			t.Errorf("warnings = %q, want the status, the title and the date", plan.Warnings)
+		}
+		if _, err := NewPlan(testGraph("0001"), cfg, Request{Title: "Record seeds", Date: date, DependsOn: []string{"0001"}}); !errors.Is(err, model.ErrInvalidConfig) {
+			t.Errorf("err = %v, want it to wrap model.ErrInvalidConfig", err)
 		}
 	})
 }
