@@ -37,13 +37,13 @@ first that exists and holds a file named `NNNN.md` or `NNNN-kebab-title.md`, 3 t
 | `docdag lint [--corpus] [--fixtures <dir>] [--all] [--since <rev>] [--strict] [--as-of <day>] [--at <rev>] [--format text\|json\|github\|rdjson]` | one line per lint finding, then the counts, or `OK: no lint findings` | exit 1 on any error (or on any warning with `--strict`), exit 2 on warnings alone, exit 3 if the configuration does not validate |
 | `docdag resolve <ref> [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | the current binding successor(s) of a reference, one per line, or the document itself when nothing supersedes it — walks through non-binding intermediaries that lead to a binding successor while stopping before non-binding successors that do not, reporting them on stderr (or under `pending` in JSON) | exit 1 on an unknown reference or a supersedes cycle, exit 2 if `--envelope` is passed without `--format json` |
 | `docdag query <ref> [--ancestors\|--descendants] [--edge <type>] [--include-refs] [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | the reachable set over typed edges, descendants by default; reference-layer hits are suffixed ` (reference)` | exit 1 unknown reference, exit 2 unknown edge type, invalid `--where`, `--envelope` without `--format json`, or conflicting flags |
-| `docdag query --binding [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | every document binding on the day asked about, with its `modality` beside it where the configuration declares one | exit 2 if invalid `--where`, `--envelope` without `--format json`, or combined with `--ancestors`, `--descendants`, `--edge` or `--include-refs` |
+| `docdag query [--binding] [--where <key>=<op>:<value>]... [--as-of <day>] [--at <rev>] [--fields <list>] [--envelope]` | every document binding on the day asked about, with its `modality` beside it where the configuration declares one | exit 2 if invalid `--where`, `--envelope` without `--format json`, or combined with `--ancestors`, `--descendants`, `--edge` or `--include-refs` |
 | `docdag context <ref> [--depth N] [--edge <type>]... [--section <heading>] [--budget N] [--all] [--as-of <day>] [--at <rev>]` | the document (by ID or managed file path), what it resolves to, its neighbourhood (defaulting to a Decision excerpt with automatic fallback; with explicit `--section`, the full section including tables, lists, and code blocks for `<ref>` — truncated with a `--budget 0` marker rather than dropped if over budget — and first paragraph for neighbours) and any active `retracts:` entries touching it | exit 1 unknown reference, exit 2 unknown edge type |
 | `docdag prime [--if-present] [--hint <path> \| --hint-command <shell-cmd>] [--as-of <day>] [--at <rev>] [--format text\|json]` | a compact, corpus-adaptive brief for coding agents (health, dirs/kinds, declared edges/fields/sections, tailored commands including `--section`, and linking guidance), or with `--hint` / `--hint-command` a 1–2 line tip when a path, glob, or shell read/search command touches a managed directory | exit 0 even when validation reports errors (reported in output); exit 2 if `--hint` and `--hint-command` are both passed; exit 3 on invalid config or empty corpus (`--if-present` silences `ErrNoDocuments` only) |
 | `docdag export [--format mermaid\|dot\|json] [--include-refs] [--connected] [--edge <type>]... [--at <rev>] [--out PATH]` | the typed graph; mermaid on stdout by default, `-` also means stdout | exit 2 on an unknown edge type, exit 3 if the output file cannot be written |
 | `docdag stats [--fields] [--as-of <day>] [--at <rev>]` | the day the counts are about where some kind declares a `period:`, then document count, binding count, orphan rate, edge count per type, supersedes chain-depth distribution, top-10 reference in-degree, and — where the configuration declares them — the modality distribution, the clauses per topic and the suppressed-conflict count; with `--fields`, the frontmatter fields instead | exit 3 without `--fields` if the configuration declares no `supersedes` edge |
 | `docdag diff <rev> [--as-of <day>] [--at <rev>] [--format text\|json\|github]` | typed edges added, removed, and attribute-changed, status transitions, documents added and removed, and the binding-set delta between `<rev>` and the working tree (or `--at <rev>`) | exit 3 on an unknown revision, outside a git repository, or when either side holds no managed documents |
-| `docdag new <title> [--kind <name>] [--id <ref>] [--edge <type>=<ref>]... [--edge-attr <spec>]... [--retract <from>,<edge>,<to>]... [--supersedes <ref>]... [--depends-on <ref>]... [--dry-run]` | the path of the created document, or the plan under `--dry-run` (rewrites predecessors only when opening in a binding status) | exit 1 on an unknown reference, a claimed identifier or a `--kind` the corpus cannot answer, exit 2 on invalid edge/attr/retract flags or missing single-kind `--id`, exit 3 on a write error |
+| `docdag new <title> [--kind <name>] [--id <ref>] [--edge <type>=<ref>]... [--edge-attr <spec>]... [--retract <from>,<edge>,<to>]... [--supersedes <ref>]... [--depends-on <ref>]... [--dry-run]` | the path of the created document, or the plan under `--dry-run` (rewrites predecessors only when opening in a binding status) | exit 1 on an unknown reference, a claimed identifier or a `--kind` the corpus cannot answer, exit 2 on invalid edge/attr/retract flags or missing single-kind `--id`, or a title that makes a file name no command would read, exit 3 on a write error or a `template:` that drops what was requested |
 | `docdag new --fixture <rule> [--fixtures <dir>]` | the files of the rule's generated `ruleid/` and `ok/` fixture, one path per line | exit 1 if no such rule is configured or it can never fire, exit 3 on a write error |
 | `docdag hook <claude\|agy> <event>` | in-process editor/agent hook handler reading JSON from stdin and enforcing the host's stdout, stderr, and exit-code contract | exit 2 on Claude `PostToolUse` findings or unexpected errors |
 
@@ -269,8 +269,10 @@ width unit and East Asian wide/CJK runes count `2` units, with `tokens = ceil(un
 ## query and resolve
 
 `docdag query` walks typed edges from `<ref>` (`--descendants` by default, or `--ancestors`, optionally
-filtered with `--edge <type>` and overlaid with `--include-refs`) or lists every document binding on
-the day asked about with `--binding`.
+filtered with `--edge <type>` and overlaid with `--include-refs`). Without a reference it lists every
+document binding on the day asked about: `docdag query` and `docdag query --binding` are the same
+command, whatever `--fields`, `--where`, `--format`, `--envelope`, `--as-of` or `--at` say beside it.
+The four walk flags need a reference to walk from, and exit 2 without one.
 
 `docdag resolve <ref>` follows `supersedes` edges forward from `<ref>` to the currently binding leaf
 documents (as defined by the configured `binding:` projection) that stand in for it. It walks
@@ -286,7 +288,7 @@ Flags for `query`:
 | `--ancestors` | walk typed edges backwards |
 | `--as-of string` | the day to answer for, as YYYY-MM-DD (default: today; `$DOCDAG_AS_OF` is read too) |
 | `--at string` | read every managed document from this revision instead of the working tree |
-| `--binding` | list every binding document |
+| `--binding` | list every binding document (default without a reference) |
 | `--descendants` | walk typed edges forwards (default) |
 | `--edge string` | restrict the walk to one edge type |
 | `--envelope` | wrap JSON results in a versioned envelope object (requires `--format json`) |
@@ -521,7 +523,9 @@ binding status (e.g. `accepted`): when it opens non-binding (such as `proposed`,
 and `spec`), predecessors are left untouched (`rewrites: []` under `--dry-run`) until the successor
 is promoted. Bodies and line endings stay byte-identical on rewrites, and every rewrite is computed
 before any file is touched. The name comes from the `filename:` template, so a corpus of bare
-`NNNNNN.md` files configures `filename: "{id}.md"` and keeps that shape.
+`NNNNNN.md` files configures `filename: "{id}.md"` and keeps that shape. A `template:` of the corpus's
+own carries each value through a field;
+[configuration.md](configuration.md#template-fields) lists them.
 
 | Flag | Meaning |
 | --- | --- |
@@ -560,6 +564,34 @@ declares `kinds.<k>.id` (exit `1` if omitted). If that identifier already names 
 same title, `new` prints its path and writes nothing, so re-running an agent's command is harmless;
 a different title under that identifier is an error. `new` also refuses to run at all while the
 corpus carries an `id_collision`.
+
+### What new checks before it writes
+
+A template is free text, so `new` reads the rendered document back with the parser every other
+command uses, and compares it with what was asked for. `--dry-run` runs the same check, prints the
+same messages and exits with the same code. The messages go to stderr; stdout keeps to the path or
+the plan.
+
+| What the document does not carry | Outcome |
+| --- | --- |
+| a requested edge, edge attribute or retraction, or the identifier | exit 3, nothing is written and no predecessor is rewritten |
+| the opening status, when the request supersedes something | the same: whether a predecessor is rewritten was decided on that status |
+| the opening status, when it does not | `warning:`, the document is written |
+| a title the template never writes, or the date | `warning:`, the document is written |
+| a title the template writes and YAML reads as something else, or frontmatter that does not parse | exit 3, nothing is written |
+| a file name that no command would read as a document | exit 2 when another title would do, exit 3 when no title would satisfy `filename:`; nothing is written |
+
+Each message names the template and the field to write. A corpus whose template holds no fields at
+all can still create documents that request no edge, with a warning for what is left to type in:
+
+```console
+$ docdag new "Pool connections"
+warning: template docs/adr/template.md drops from the frontmatter: title "Pool connections" (write {{ .TitleBlock }})
+warning: template docs/adr/template.md drops from the frontmatter: date 2026-09-02 (write date: {{ .Date }})
+docs/adr/0003-pool-connections.md
+$ docdag new "Pool connections" --depends-on 0002 --dry-run
+Error: create document: template docs/adr/template.md drops from the frontmatter: depends-on 0002 (write {{ .EdgeBlock }}); title "Pool connections" (write {{ .TitleBlock }}); date 2026-09-02 (write date: {{ .Date }}); nothing was written: docdag: invalid configuration
+```
 
 ### new --kind
 

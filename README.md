@@ -188,8 +188,9 @@ resolves to (0001 is superseded)
     Edge nodes store orders in SQLite, replacing [[0001]].
 ```
 
-**5. Write the next decision.** `docdag new` creates the record and marks the one it replaces,
-touching nothing else in that file. Commit first, so that step 6 has something to compare with.
+**5. Write the next decision.** `docdag new` creates the record and its edge. The record opens as
+`proposed`, so the one it replaces stays as it is. Commit first, so that step 6 has something to
+compare with.
 
 ```sh
 git init -q && git add -A
@@ -210,22 +211,35 @@ docdag diff HEAD
 
 ```text
 + supersedes 0003 -> 0002
-~ status     0002: accepted -> superseded
 + document   0003 [proposed]
-binding: 1 -> 0 (-1)
+binding: 1 -> 1 (0)
 ```
 
-The last line says a decision went out of force and nothing took its place: `0003` is still
-`proposed`. Accept it and the number comes back.
+The last line says the number of decisions in force has not moved: `0002` holds until `0003` is
+accepted. Accept it, and `docdag validate` names the record that is left to update.
 
 ```sh
 sed -i.bak 's/^status: proposed/status: accepted/' docs/adr/0003-move-orders-to-dynamodb.md
 rm docs/adr/0003-move-orders-to-dynamodb.md.bak
-docdag diff HEAD | tail -1
+docdag validate
+```
+
+```text
+docs/adr/0002-use-sqlite-at-the-edge.md:3: ERROR status_drift 0002: has inbound supersedes but status is not superseded
+  fix: set status: superseded in docs/adr/0002-use-sqlite-at-the-edge.md
+```
+
+```sh
+sed -i.bak 's/^status: accepted/status: superseded/' docs/adr/0002-use-sqlite-at-the-edge.md
+rm docs/adr/0002-use-sqlite-at-the-edge.md.bak
+docdag diff HEAD
 docdag resolve 0001
 ```
 
 ```text
++ supersedes 0003 -> 0002
+~ status     0002: accepted -> superseded
++ document   0003 [accepted]
 binding: 1 -> 1 (0)
 0003
 ```
