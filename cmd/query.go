@@ -24,12 +24,14 @@ func newQueryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "query [ref]",
 		Short: "List binding documents or walk documents reachable over typed edges",
-		Long: "List every currently binding document with --binding, or walk the typed graph\n" +
-			"from <ref> over --descendants (default) or --ancestors.\n\n" +
+		Long: "List every currently binding document, or walk the typed graph from <ref> over\n" +
+			"--descendants (default) or --ancestors. Without <ref> the binding set is the\n" +
+			"answer, whether or not --binding is written out.\n\n" +
 			"<ref> accepts a document ID, filename, or managed file path. Use --fields\n" +
 			"to include titles, statuses, paths, declared fields, or projections in text\n" +
 			"output, --where to filter results, and --format json for full records.",
-		Example: "  docdag query --binding --fields id,title,status\n" +
+		Example: "  docdag query\n" +
+			"  docdag query --binding --fields id,title,status\n" +
 			"  docdag query --binding --where status=eq:accepted --format json\n" +
 			"  docdag query 0001 --ancestors --fields id,title\n" +
 			"  docdag query 0004 --descendants --edge depends-on\n" +
@@ -41,7 +43,7 @@ func newQueryCmd() *cobra.Command {
 	cmd.Flags().Bool(flagDescendants, false, "walk typed edges forwards (default)")
 	cmd.Flags().String(flagEdge, "", "restrict the walk to one edge type")
 	cmd.Flags().Bool(flagIncludeRefs, false, "overlay reference-layer neighbours")
-	cmd.Flags().Bool(flagBinding, false, "list every binding document")
+	cmd.Flags().Bool(flagBinding, false, "list every binding document (default without a reference)")
 	cmd.Flags().StringArray(flagWhere, nil, "filter results by <key>=<op>:<value> (repeatable)")
 	addAsOfFlag(cmd, "today")
 	addAtFlag(cmd)
@@ -95,7 +97,14 @@ func runQuery(cmd *cobra.Command, args []string) error {
 		return usageErr("--%s takes no reference", flagBinding)
 	}
 	if !binding && len(args) == 0 {
-		return usageErr("query needs a reference or --%s", flagBinding)
+		// A walk starts somewhere. Asked for without a reference it is a
+		// mistake, and answering it with the binding set would hide that.
+		for _, name := range []string{flagAncestors, flagDescendants, flagEdge, flagIncludeRefs} {
+			if flags.Changed(name) {
+				return usageErr("--%s needs a reference to walk from: docdag query <ref> --%s", name, name)
+			}
+		}
+		binding = true
 	}
 	// The binding set is not a walk, so a walk flag alongside it asks for
 	// something the command cannot do.

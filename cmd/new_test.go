@@ -13,7 +13,9 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/Kaikei-e/DocDag/config"
 	"github.com/Kaikei-e/DocDag/internal/newdoc"
+	"github.com/Kaikei-e/DocDag/internal/parse"
 	"github.com/Kaikei-e/DocDag/internal/render"
 )
 
@@ -1027,6 +1029,442 @@ func TestNewRequiredSectionsSkeleton(t *testing.T) {
 			t.Errorf("body =\n%q\nwant:\n%q", body, wantBody)
 		}
 	})
+}
+
+// staticTemplate is a document template that writes nothing it is given: the
+// shape a corpus kept for hand-copied records has.
+const staticTemplate = "---\ntitle: <the decision in one sentence>\nstatus: proposed\ndate: YYYY-MM-DD\n---\n\n# NNNN: <the decision>\n"
+
+// templateCorpus lays out two accepted records and a document template, and
+// makes the corpus the working directory.
+func templateCorpus(t *testing.T, template, extraConfig string) {
+	t.Helper()
+	t.Chdir(writeDocs(t, map[string]string{
+		"docdag.yaml":             "preset: adr\ndir: docs/adr\ntemplate: docs/adr/template.md\n" + extraConfig,
+		"docs/adr/template.md":    template,
+		"docs/adr/0001-first.md":  "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n\n# First\n",
+		"docs/adr/0002-second.md": "---\ntitle: Second\nstatus: accepted\ndate: 2025-02-01\ndepends-on: [\"0001\"]\n---\n\n# Second\n",
+	}))
+}
+
+// treeContents reads every file under root, so a test can say that a command
+// which failed wrote nothing at all.
+func treeContents(t *testing.T, root string) map[string]string {
+	t.Helper()
+	contents := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		contents[filepath.ToSlash(path)] = string(src)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", root, err)
+	}
+	return contents
+}
+
+// assertRefused runs a creation for real and under --dry-run, and holds both to
+// one exit code, one message, an empty stdout and an untouched corpus.
+func assertRefused(t *testing.T, code int, wants []string, args ...string) {
+	t.Helper()
+	before := treeContents(t, ".")
+	for _, extra := range [][]string{nil, {"--dry-run"}, {"--format", "json"}, {"--dry-run", "--format", "json"}} {
+		got := run(t, append(slices.Clone(args), extra...)...)
+		assertExit(t, got, code)
+		if got.stdout != "" {
+			t.Errorf("%v: stdout = %q, want nothing", extra, got.stdout)
+		}
+		for _, want := range append([]string{"nothing was written"}, wants...) {
+			if !strings.Contains(got.stderr, want) {
+				t.Errorf("%v: stderr = %q, want it to contain %q", extra, got.stderr, want)
+			}
+		}
+	}
+	if after := treeContents(t, "."); !reflect.DeepEqual(after, before) {
+		t.Errorf("a refused creation changed the corpus:\ngot:  %v\nwant: %v", after, before)
+	}
+}
+
+func TestNewRefusesATemplateThatDropsTheRequest(t *testing.T) {
+	const titled = "---\ntitle: {{ .Title }}\nstatus: proposed\ndate: YYYY-MM-DD\n---\n\n# {{ .Title }}\n"
+	tests := []struct {
+		name     string
+		template string
+		args     []string
+		want     []string
+	}{
+		{
+			name:     "a static template drops every edge",
+			template: staticTemplate,
+			args:     []string{"--depends-on", "0002", "--depends-on", "0001"},
+			want:     []string{"docs/adr/template.md", "depends-on 0002", "depends-on 0001", "{{ .EdgeBlock }}", "title", "{{ .TitleBlock }}", "date: {{ .Date }}"},
+		},
+		{
+			name:     "a template that writes only the title still drops the edge",
+			template: titled,
+			args:     []string{"--depends-on", "0002"},
+			want:     []string{"docs/adr/template.md", "depends-on 0002", "{{ .EdgeBlock }}", "date: {{ .Date }}"},
+		},
+		{
+			name:     "a retraction is as binding as an edge",
+			template: staticTemplate,
+			args:     []string{"--retract", "0002,depends-on,0001"},
+			want:     []string{"docs/adr/template.md", "retracts 0002,depends-on,0001", "{{ .EdgeBlock }}"},
+		},
+		{
+			name:     "an edge block below the frontmatter declares nothing",
+			template: "---\ntitle: {{ .Title }}\nstatus: {{ .Status }}\ndate: {{ .Date }}\n---\n\n{{ .EdgeBlock }}\n",
+			args:     []string{"--depends-on", "0002"},
+			want:     []string{"depends-on 0002", "{{ .EdgeBlock }}"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			templateCorpus(t, tt.template, "")
+			assertRefused(t, 3, tt.want, append([]string{"new", "Pool connections"}, tt.args...)...)
+		})
+	}
+}
+
+func TestNewRefusesATemplateThatDropsTheIdentifier(t *testing.T) {
+	// The identifier carries a slash, so no file name can hold it and only the
+	// frontmatter could have.
+	t.Chdir(writeDocs(t, map[string]string{
+		"docdag.yaml":          "preset: adr\ndir: docs/rfc\ntemplate: docs/rfc/template.md\nid: '^rfc/[a-z0-9]+$'\n",
+		"docs/rfc/template.md": "---\ntitle: {{ .Title }}\nstatus: {{ .Status }}\ndate: {{ .Date }}\n---\n",
+	}))
+
+	assertRefused(t, 3, []string{"docs/rfc/template.md", "identifier rfc/http3", "id: {{ .ID }}"},
+		"new", "Adopt HTTP/3", "--id", "rfc/http3")
+}
+
+func TestNewReadsTheStatusTheTemplateWrote(t *testing.T) {
+	const template = "---\ntitle: {{ .Title }}\nstatus: proposed\ndate: {{ .Date }}\n{{ .EdgeBlock }}---\n"
+	const acceptedFirst = "status_values: [accepted, proposed, superseded]\n"
+
+	t.Run("a supersession rests on the opening status, so a different one is refused", func(t *testing.T) {
+		templateCorpus(t, template, acceptedFirst)
+		assertRefused(t, 3, []string{"docs/adr/template.md", `"proposed"`, `"accepted"`, "{{ .StatusBlock }}"},
+			"new", "Pool connections", "--supersedes", "0002")
+	})
+
+	t.Run("a static template that also drops the edge says both", func(t *testing.T) {
+		templateCorpus(t, staticTemplate, acceptedFirst)
+		assertRefused(t, 3, []string{"supersedes 0002", "{{ .EdgeBlock }}", "{{ .StatusBlock }}"},
+			"new", "Pool connections", "--supersedes", "0002")
+	})
+
+	t.Run("without a supersession it is a warning", func(t *testing.T) {
+		templateCorpus(t, template, acceptedFirst)
+
+		got := run(t, "new", "Pool connections", "--depends-on", "0002")
+
+		assertExit(t, got, 0)
+		assertLines(t, "created path", lines(got.stdout), []string{"docs/adr/0003-pool-connections.md"})
+		warnings := lines(got.stderr)
+		if len(warnings) != 1 || !strings.HasPrefix(warnings[0], "warning: ") || !strings.Contains(warnings[0], "{{ .StatusBlock }}") {
+			t.Errorf("stderr = %q, want one warning naming the status directive", got.stderr)
+		}
+	})
+}
+
+func TestNewWarnsWhenOnlyTheTitleOrTheDateIsLost(t *testing.T) {
+	assertWarnings := func(t *testing.T, stderr string) {
+		t.Helper()
+		warnings := lines(stderr)
+		if len(warnings) != 2 {
+			t.Fatalf("stderr = %q, want one warning for the title and one for the date", stderr)
+		}
+		for i, want := range [][]string{
+			{"warning: ", "docs/adr/template.md", `title "Pool connections"`, "{{ .TitleBlock }}"},
+			{"warning: ", "docs/adr/template.md", "date ", "date: {{ .Date }}"},
+		} {
+			for _, part := range want {
+				if !strings.Contains(warnings[i], part) {
+					t.Errorf("warning %d = %q, want it to contain %q", i, warnings[i], part)
+				}
+			}
+		}
+	}
+
+	t.Run("the document is written all the same", func(t *testing.T) {
+		templateCorpus(t, staticTemplate, "")
+		planned := run(t, "new", "Pool connections", "--dry-run")
+		assertExit(t, planned, 0)
+		assertLines(t, "plan", lines(planned.stdout), []string{"create 0003 docs/adr/0003-pool-connections.md"})
+		assertWarnings(t, planned.stderr)
+
+		got := run(t, "new", "Pool connections")
+		assertExit(t, got, 0)
+		assertLines(t, "created path", lines(got.stdout), []string{"docs/adr/0003-pool-connections.md"})
+		assertWarnings(t, got.stderr)
+		src, err := os.ReadFile("docs/adr/0003-pool-connections.md")
+		if err != nil {
+			t.Fatalf("read created document: %v", err)
+		}
+		if string(src) != staticTemplate {
+			t.Errorf("created document =\n%s\nwant the template as it stands", src)
+		}
+	})
+
+	t.Run("json stays one object on stdout", func(t *testing.T) {
+		templateCorpus(t, staticTemplate, "")
+		planned := run(t, "new", "Pool connections", "--dry-run", "--format", "json")
+		assertExit(t, planned, 0)
+		if plan := decodeJSON[render.Plan](t, planned.stdout); plan.ID != "0003" {
+			t.Errorf("plan = %+v, want 0003", plan)
+		}
+		assertWarnings(t, planned.stderr)
+
+		got := run(t, "new", "Pool connections", "--format", "json")
+		assertExit(t, got, 0)
+		if created := decodeJSON[render.Created](t, got.stdout); created.Path != "docs/adr/0003-pool-connections.md" {
+			t.Errorf("payload = %+v, want the created path", created)
+		}
+		assertWarnings(t, got.stderr)
+	})
+}
+
+// TestNewFillsThisRepositorysOwnTemplate runs the configuration and the
+// template DocDag keeps its own decisions with, so a template gone static fails
+// here rather than in the next record somebody writes.
+func TestNewFillsThisRepositorysOwnTemplate(t *testing.T) {
+	const record = "---\ntitle: %s\nstatus: accepted\ndate: 2025-01-01\n---\n\n# %[1]s\n\n## コンテキスト\n\n## 決定\n\n## 検討した代替案\n\n## 影響とトレードオフ\n"
+	files := map[string]string{
+		"docs/ADR/0001-first.md":  fmt.Sprintf(record, "First"),
+		"docs/ADR/0002-second.md": fmt.Sprintf(record, "Second"),
+	}
+	for _, name := range []string{"docdag.yaml", "docs/ADR/template.md"} {
+		src, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		files[name] = string(src)
+	}
+	t.Chdir(writeDocs(t, files))
+	const title = `Pool connections: the "shared" pool # not per request`
+
+	got := run(t, "new", title, "--supersedes", "0002", "--depends-on", "0001")
+
+	assertExit(t, got, 0)
+	if got.stderr != "" {
+		t.Errorf("stderr = %q, want nothing: the template carries every field", got.stderr)
+	}
+	const path = "docs/ADR/0003-pool-connections-the-shared-pool-not-per-request.md"
+	assertLines(t, "created path", lines(got.stdout), []string{path})
+	doc, err := parse.File(path, config.ADRPreset())
+	if err != nil {
+		t.Fatalf("parse created document: %v", err)
+	}
+	if doc.Err != nil || !doc.MatchesPattern || doc.ID != "0003" {
+		t.Errorf("document = %+v, want a managed 0003", doc)
+	}
+	for key, want := range map[string]string{"title": title, "status": "proposed"} {
+		if value, _ := parse.Attr(doc.Frontmatter, key); value != want {
+			t.Errorf("%s = %q, want %q", key, value, want)
+		}
+	}
+	if date, _ := parse.Attr(doc.Frontmatter, "date"); date == "" {
+		t.Error("the document carries no date")
+	} else if _, err := time.Parse(newdoc.DateLayout, date); err != nil {
+		t.Errorf("date = %q, want a %s date: %v", date, newdoc.DateLayout, err)
+	}
+	for key, want := range map[string][]string{"supersedes": {"0002"}, "depends-on": {"0001"}} {
+		if refs, invalid := parse.Refs(doc.Frontmatter, key); !slices.Equal(refs, want) || len(invalid) > 0 {
+			t.Errorf("%s = %q (invalid %q), want %q", key, refs, invalid, want)
+		}
+	}
+	for _, want := range []string{"# 0003: " + title + "\n", "<この決定が必要になった背景。"} {
+		if !strings.Contains(doc.Body, want) {
+			t.Errorf("body =\n%s\nwant it to contain %q", doc.Body, want)
+		}
+	}
+	validated := run(t, "validate")
+	assertExit(t, validated, 0)
+	assertPrefixes(t, "findings", findingLines(validated.stdout), nil)
+}
+
+func TestNewFillsTheDocumentedTemplate(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "docs", "configuration.md"))
+	if err != nil {
+		t.Fatalf("read the configuration reference: %v", err)
+	}
+	_, after, found := strings.Cut(string(src), "```markdown\n---\n{{ .IdentityBlock }}")
+	template, _, closed := strings.Cut(after, "```\n")
+	if !found || !closed {
+		t.Fatal("docs/configuration.md shows no complete template")
+	}
+	templateCorpus(t, "---\n{{ .IdentityBlock }}"+template, "")
+
+	got := run(t, "new", "Pool: one per process", "--depends-on", "0002", "--retract", "0002,depends-on,0001")
+
+	assertExit(t, got, 0)
+	if got.stderr != "" {
+		t.Errorf("stderr = %q, want nothing", got.stderr)
+	}
+	validated := run(t, "validate")
+	assertExit(t, validated, 0)
+	assertPrefixes(t, "findings", findingLines(validated.stdout), nil)
+}
+
+func TestNewWritesATitleYAMLReadsBack(t *testing.T) {
+	corpora := []struct {
+		name   string
+		config string
+		args   []string
+	}{
+		{name: "the built-in template", config: "preset: adr\ndir: docs/adr\nfilename: \"{id}.md\"\n"},
+		{name: "the section skeleton", config: "preset: adr\ndir: docs/adr\nfilename: \"{id}.md\"\nsections:\n  required: [Context]\n"},
+		{name: "a kind template", config: "preset: adr\nkinds:\n  note:\n    dir: docs/adr\n", args: []string{"--kind", "note"}},
+	}
+	tests := []struct {
+		title string
+		want  string
+	}{
+		{title: "Use connection pooling", want: "Use connection pooling"},
+		{title: "接続プールを使う", want: "接続プールを使う"},
+		{title: `Adopt the "strangler fig" pattern`, want: `Adopt the "strangler fig" pattern`},
+		{title: "Probe: title with colon", want: `"Probe: title with colon"`},
+		{title: "Drop the cache #2", want: `"Drop the cache #2"`},
+		{title: "# is not a heading", want: `"# is not a heading"`},
+		{title: "- starts with a dash", want: `"- starts with a dash"`},
+		{title: "[draft] Pool connections", want: `"[draft] Pool connections"`},
+		{title: `"Quoted" first word`, want: `"\"Quoted\" first word"`},
+		{title: `日本語の "引用" と: コロン # 記号`, want: `"日本語の \"引用\" と: コロン # 記号"`},
+		{title: "null", want: `"null"`},
+	}
+	for _, corpus := range corpora {
+		t.Run(corpus.name, func(t *testing.T) {
+			t.Chdir(writeDocs(t, map[string]string{"docdag.yaml": corpus.config, "docs/adr/.keep": ""}))
+			for _, tt := range tests {
+				t.Run(tt.title, func(t *testing.T) {
+					// A title may open with a dash, which only `--` keeps from
+					// being read as a flag.
+					got := run(t, append(append([]string{"new"}, corpus.args...), "--", tt.title)...)
+					assertExit(t, got, 0)
+					if got.stderr != "" {
+						t.Errorf("stderr = %q, want nothing", got.stderr)
+					}
+					src, err := os.ReadFile(strings.TrimSpace(got.stdout))
+					if err != nil {
+						t.Fatalf("read created document: %v", err)
+					}
+					if !strings.Contains(string(src), "\ntitle: "+tt.want+"\n") {
+						t.Errorf("created document =\n%s\nwant title: %s", src, tt.want)
+					}
+					if !strings.Contains(string(src), "\n# "+tt.title+"\n") {
+						t.Errorf("created document =\n%s\nwant the raw title as its heading", src)
+					}
+				})
+			}
+			validated := run(t, "validate")
+			if got := findingLines(validated.stdout); slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "invalid_frontmatter") }) {
+				t.Errorf("findings = %q, want no invalid_frontmatter", got)
+			}
+		})
+	}
+}
+
+func TestNewRefusesARawTitleYAMLMisreads(t *testing.T) {
+	const raw = "---\ntitle: {{ .Title }}\nstatus: {{ .Status }}\ndate: {{ .Date }}\n{{ .EdgeBlock }}---\n\n# {{ .Title }}\n"
+	tests := []struct {
+		name  string
+		title string
+		want  string
+	}{
+		{name: "a colon breaks the block", title: "Probe: title with colon", want: "mapping value is not allowed in this context"},
+		{name: "a comment cuts the title short", title: "Drop the cache #2", want: `reads "Drop the cache"`},
+		{name: "a bracket turns it into a list", title: "[draft]", want: "[draft]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			templateCorpus(t, raw, "filename: \"{id}.md\"\n")
+			assertRefused(t, 3, []string{"docs/adr/template.md", "{{ .TitleBlock }}", tt.want}, "new", tt.title)
+		})
+	}
+
+	t.Run("a title YAML reads as written needs no quoting", func(t *testing.T) {
+		templateCorpus(t, raw, "")
+		got := run(t, "new", "Pool connections", "--depends-on", "0001")
+		assertExit(t, got, 0)
+		if got.stderr != "" {
+			t.Errorf("stderr = %q, want nothing", got.stderr)
+		}
+	})
+
+	for _, quoted := range []string{`title: {{ printf "%q" .Title }}` + "\n", "{{ .TitleBlock }}"} {
+		t.Run("a template that quotes it is accepted: "+strings.TrimSpace(quoted), func(t *testing.T) {
+			templateCorpus(t, strings.Replace(raw, "title: {{ .Title }}\n", quoted, 1), "filename: \"{id}.md\"\n")
+			for _, title := range []string{"Probe: title with colon", `日本語の "引用" と: コロン # 記号`} {
+				got := run(t, "new", title)
+				assertExit(t, got, 0)
+				if got.stderr != "" {
+					t.Errorf("stderr = %q, want nothing", got.stderr)
+				}
+			}
+			validated := run(t, "validate")
+			assertExit(t, validated, 0)
+			assertPrefixes(t, "findings", findingLines(validated.stdout), nil)
+		})
+	}
+
+	t.Run("a template broken for every title is not blamed on this one", func(t *testing.T) {
+		templateCorpus(t, "---\ntitle: {{ .Title }}\nstatus: [proposed\n---\n", "")
+		assertRefused(t, 3, []string{"docs/adr/template.md", "line "}, "new", "Pool connections")
+		if got := run(t, "new", "Pool connections"); strings.Contains(got.stderr, "TitleBlock") {
+			t.Errorf("stderr = %q, want no advice about the title", got.stderr)
+		}
+	})
+}
+
+func TestNewRefusesAFileNameDiscoverySkips(t *testing.T) {
+	corpus := func(t *testing.T, filename string) {
+		t.Helper()
+		t.Chdir(writeDocs(t, map[string]string{
+			"docdag.yaml":            "preset: adr\ndir: docs/adr\n" + filename,
+			"docs/adr/0001-first.md": "---\ntitle: First\nstatus: accepted\ndate: 2025-01-01\n---\n",
+		}))
+	}
+
+	t.Run("a title outside ASCII is the caller's to change", func(t *testing.T) {
+		corpus(t, "")
+		assertRefused(t, 2, []string{"0002-接続プールを使う.md", `filename: "{id}.md"`}, "new", "接続プールを使う")
+	})
+
+	t.Run("a filename template no title can satisfy is the configuration's", func(t *testing.T) {
+		corpus(t, "filename: \"{id}_{slug}.md\"\n")
+		assertRefused(t, 3, []string{"0002_pool-connections.md", "{id}_{slug}.md"}, "new", "Pool connections")
+	})
+
+	t.Run("a bare identifier carries any title", func(t *testing.T) {
+		corpus(t, "filename: \"{id}.md\"\n")
+		got := run(t, "new", "接続プールを使う")
+		assertExit(t, got, 0)
+		assertLines(t, "created path", lines(got.stdout), []string{"docs/adr/0002.md"})
+		validated := run(t, "validate")
+		assertExit(t, validated, 0)
+		assertPrefixes(t, "findings", findingLines(validated.stdout), nil)
+	})
+}
+
+func TestNewWritesTheConfiguredStatusField(t *testing.T) {
+	t.Chdir(writeDocs(t, map[string]string{
+		"docdag.yaml":            "preset: adr\ndir: docs/adr\nstatus_field: state\nstatus_values: [accepted, superseded]\n",
+		"docs/adr/0001-first.md": "---\ntitle: First\nstate: accepted\ndate: 2025-01-01\n---\n",
+	}))
+
+	got := run(t, "new", "Pool connections", "--supersedes", "0001")
+
+	assertExit(t, got, 0)
+	if got.stderr != "" {
+		t.Errorf("stderr = %q, want nothing", got.stderr)
+	}
+	binding := run(t, "query", "--binding")
+	assertExit(t, binding, 0)
+	assertLines(t, "binding", lines(binding.stdout), []string{"0002"})
 }
 
 func TestNewHelpReflectsBindingRewritesAndGenericFlags(t *testing.T) {

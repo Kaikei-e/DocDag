@@ -56,14 +56,14 @@ one CI line. It is tested on real corpora as well as fixtures: it checks the dec
 With Go:
 
 ```sh
-go install github.com/Kaikei-e/DocDag/cmd/docdag@v0.9.0
+go install github.com/Kaikei-e/DocDag/cmd/docdag@v0.10.0
 ```
 
 Without Go, on Linux or macOS — download the release binary and verify it against the release's
 checksums:
 
 ```sh
-VERSION=0.9.0
+VERSION=0.10.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 curl -fsSLO "https://github.com/Kaikei-e/DocDag/releases/download/v${VERSION}/docdag_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -188,8 +188,9 @@ resolves to (0001 is superseded)
     Edge nodes store orders in SQLite, replacing [[0001]].
 ```
 
-**5. Write the next decision.** `docdag new` creates the record and marks the one it replaces,
-touching nothing else in that file. Commit first, so that step 6 has something to compare with.
+**5. Write the next decision.** `docdag new` creates the record and its edge. The record opens as
+`proposed`, so the one it replaces stays as it is. Commit first, so that step 6 has something to
+compare with.
 
 ```sh
 git init -q && git add -A
@@ -210,22 +211,35 @@ docdag diff HEAD
 
 ```text
 + supersedes 0003 -> 0002
-~ status     0002: accepted -> superseded
 + document   0003 [proposed]
-binding: 1 -> 0 (-1)
+binding: 1 -> 1 (0)
 ```
 
-The last line says a decision went out of force and nothing took its place: `0003` is still
-`proposed`. Accept it and the number comes back.
+The last line says the number of decisions in force has not moved: `0002` holds until `0003` is
+accepted. Accept it, and `docdag validate` names the record that is left to update.
 
 ```sh
 sed -i.bak 's/^status: proposed/status: accepted/' docs/adr/0003-move-orders-to-dynamodb.md
 rm docs/adr/0003-move-orders-to-dynamodb.md.bak
-docdag diff HEAD | tail -1
+docdag validate
+```
+
+```text
+docs/adr/0002-use-sqlite-at-the-edge.md:3: ERROR status_drift 0002: has inbound supersedes but status is not superseded
+  fix: set status: superseded in docs/adr/0002-use-sqlite-at-the-edge.md
+```
+
+```sh
+sed -i.bak 's/^status: accepted/status: superseded/' docs/adr/0002-use-sqlite-at-the-edge.md
+rm docs/adr/0002-use-sqlite-at-the-edge.md.bak
+docdag diff HEAD
 docdag resolve 0001
 ```
 
 ```text
++ supersedes 0003 -> 0002
+~ status     0002: accepted -> superseded
++ document   0003 [accepted]
 binding: 1 -> 1 (0)
 0003
 ```
@@ -320,16 +334,16 @@ jobs:
           fetch-depth: 0   # --immutable-since and diff read history
 
       - name: Records are consistent, and accepted ones were not rewritten
-        uses: Kaikei-e/DocDag@v0.9.0
+        uses: Kaikei-e/DocDag@v0.10.0
         with:
-          version: v0.9.0
+          version: v0.10.0
           args: validate --format github --immutable-since origin/${{ github.base_ref || github.event.repository.default_branch }}
 
       - name: Show what the change does to the graph
         if: github.event_name == 'pull_request'
-        uses: Kaikei-e/DocDag@v0.9.0
+        uses: Kaikei-e/DocDag@v0.10.0
         with:
-          version: v0.9.0
+          version: v0.10.0
           args: diff origin/${{ github.base_ref }} --format github
 ```
 
@@ -348,7 +362,7 @@ The simplest possible gate is two lines in an existing job:
 
 ```yaml
       - uses: actions/checkout@v4
-      - uses: Kaikei-e/DocDag@v0.9.0
+      - uses: Kaikei-e/DocDag@v0.10.0
 ```
 
 Prefer to catch it before the push? Add the [pre-commit](https://pre-commit.com) hooks:
@@ -356,7 +370,7 @@ Prefer to catch it before the push? Add the [pre-commit](https://pre-commit.com)
 ```yaml
 repos:
   - repo: https://github.com/Kaikei-e/DocDag
-    rev: v0.9.0
+    rev: v0.10.0
     hooks:
       - id: docdag-validate      # any .md or docdag.yaml edit: the invariants
       - id: docdag-lint          # a docdag.yaml edit: the rules themselves
@@ -637,7 +651,7 @@ The `config`, `model` and `lint` packages are public, for a program that wants t
 configuration, validate it and write `docdag.yaml` without shelling out:
 
 ```sh
-go get github.com/Kaikei-e/DocDag@v0.9.0
+go get github.com/Kaikei-e/DocDag@v0.10.0
 ```
 
 ```go

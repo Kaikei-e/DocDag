@@ -17,7 +17,7 @@ When the workspace (or a nested subdirectory) contains `docdag.yaml` or a decisi
 ## Creating, linking, and editing records
 
 - **Read before linking (hard gate)**: Never choose `depends-on`, `supersedes`, or any typed edge from titles alone. Run `docdag context <id>` (and `--section <heading>` when needed) for **every** candidate target and read its Decision/constraints before declaring the edge.
-- `docdag new "<title>" [--edge <type>=<ref>] [--edge-attr <spec>] [--retract <from>,<edge>,<to>]` (or `--supersedes`, `--depends-on`, `--kind <kind> --id <id>`) — create or supersede a record without renumbering.
+- `docdag new "<title>" [--edge <type>=<ref>] [--edge-attr <spec>] [--retract <from>,<edge>,<to>]` (or `--supersedes`, `--depends-on`, `--kind <kind> --id <id>`) — create or supersede a record without renumbering. A requested edge missing from the new file is an error, not a blank to fill in by hand: on exit `3`, add the field it names to the corpus's `template:` and run it again.
 - State the concrete relationship to each linked record in the body (Context / Decision), not only in frontmatter.
 - After editing a managed Markdown file, run `docdag validate --touching <path>` (and `docdag diff origin/main` before finishing a branch).
 - After editing `docdag.yaml`, run `docdag lint`.

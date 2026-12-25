@@ -252,7 +252,11 @@ func TestQueryArgumentErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "neither reference nor binding", args: []string{"query"}, want: "binding"},
+		{name: "ancestors without a reference", args: []string{"query", "--ancestors"}, want: "--ancestors needs a reference"},
+		{name: "descendants without a reference", args: []string{"query", "--descendants"}, want: "--descendants needs a reference"},
+		{name: "an edge filter without a reference", args: []string{"query", "--edge", "supersedes"}, want: "--edge needs a reference"},
+		{name: "an empty edge filter without a reference", args: []string{"query", "--edge", ""}, want: "--edge needs a reference"},
+		{name: "the reference layer without a reference", args: []string{"query", "--include-refs"}, want: "--include-refs needs a reference"},
 		{name: "binding with a reference", args: []string{"query", "--binding", "0001"}, want: "binding"},
 		{name: "both directions", args: []string{"query", "0001", "--ancestors", "--descendants"}, want: "mutually exclusive"},
 		{name: "unknown edge type", args: []string{"query", "0001", "--edge", "relates-to"}, want: "unknown edge type"},
@@ -691,6 +695,43 @@ func TestQueryEnvelope(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestQueryWithoutAReferenceAnswersAsBinding(t *testing.T) {
+	t.Chdir(gitRepo(t, map[string]string{
+		"docs/adr/0001-first.md":  "---\ntitle: First\nstatus: superseded\ndate: 2025-01-01\n---\n\n# First\n",
+		"docs/adr/0002-second.md": "---\ntitle: Second\nstatus: accepted\nsupersedes:\n  - 0001\ndate: 2025-02-01\n---\n\n# Second\n",
+		"docs/adr/0003-draft.md":  "---\ntitle: Draft\nstatus: proposed\ndate: 2025-03-01\n---\n\n# Draft\n",
+	}))
+
+	t.Run("neither reference nor binding", func(t *testing.T) {
+		got := run(t, "query")
+		assertExit(t, got, 0)
+		assertLines(t, "query", lines(got.stdout), []string{"0002"})
+	})
+
+	for _, flags := range [][]string{
+		{"--fields", "id,title,status"},
+		{"--where", "status=eq:accepted"},
+		{"--where", "status=eq:proposed"},
+		{"--format", "json"},
+		{"--format", "json", "--envelope", "--as-of", "2026-12-02", "--at", "HEAD"},
+		{"--as-of", "2026-12-02"},
+		{"--at", "HEAD"},
+		{"--dir", "docs/adr"},
+		{"--envelope"},
+		{"--fields", "colour"},
+		{"--where", "bogus=eq:x"},
+		{"--at", "no-such-ref"},
+	} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			want := run(t, append([]string{"query", "--binding"}, flags...)...)
+			got := run(t, append([]string{"query"}, flags...)...)
+			if got != want {
+				t.Errorf("query = %+v, want what query --binding answers: %+v", got, want)
+			}
+		})
+	}
 }
 
 func TestQueryBindingOnCustomBindingCorpusWithoutSupersedes(t *testing.T) {

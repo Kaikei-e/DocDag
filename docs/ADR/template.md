@@ -1,12 +1,12 @@
 ---
-title: <決定内容を一文で>
-status: proposed
-date: YYYY-MM-DD
-# depends-on: ["NNNN"]   # rests on these records; omit the key when there are none
+title: {{ printf "%q" .Title }}
+status: {{ .Status }}
+date: {{ .Date }}
+{{ if .EdgeBlock }}{{ .EdgeBlock }}{{ else }}# depends-on: ["NNNN"]   # rests on these records; omit the key when there are none
 # supersedes: ["NNNN"]   # replaces these records; omit the key when there are none
----
+{{ end }}---
 
-# NNNN: <決定内容を一文で>
+# {{ .ID }}: {{ .Title }}
 
 ## コンテキスト
 

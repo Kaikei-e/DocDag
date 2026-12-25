@@ -6,6 +6,48 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
+v0.10.0 stops a document template from silently dropping what `docdag new` was asked to write. A
+`template:` is free text, so one that never wrote `{{ .EdgeBlock }}` used to lose a requested
+`--supersedes` or `--depends-on` and still exit `0`; the rendered document is now read back before
+anything is written, and one that lost an edge is refused. `docdag query` answers without a
+reference. Three behaviours change (see **Changed**), and the first can turn a run that used to
+exit `0` into exit `3`: a corpus whose own `template:` predates this release should be tried once
+with `docdag new "Probe" --depends-on <ref> --dry-run`, which names any field the template lacks.
+No configuration key changes, and there are no new dependencies.
+
+### Added
+
+- `{{ .TitleBlock }}` in a document template writes the `title:` line, quoted where YAML needs it.
+  [docs/configuration.md](docs/configuration.md#template-fields) now lists every field a `template:`
+  may carry, with a complete example.
+
+### Changed
+
+- **`docdag new` reads the document back before it writes it.** A `template:` that drops a requested
+  edge, edge attribute, retraction or the identifier now fails with exit `3`, writes nothing and
+  rewrites no predecessor; so does one whose status differs from the opening status when the request
+  supersedes something, and one whose frontmatter does not parse or misreads the title. The message
+  names the template, what was lost and the field to add. A lost title, date or (without a
+  supersession) status is a `warning:` on stderr and the document is still written. `--dry-run`
+  reports and exits the same way. Until now all of these exited `0`.
+- `docdag new` refuses a title whose file name no command would read as a document, such as a
+  Japanese title under the default `{id}-{slug}.md`: exit `2`, or exit `3` where the `filename:`
+  template can name no document at all. `filename: "{id}.md"` takes any title.
+- `docdag query` without a reference answers as `docdag query --binding` instead of exiting `2`.
+  `--ancestors`, `--descendants`, `--edge` and `--include-refs` still need a reference.
+
+### Fixed
+
+- A title holding `: ` or ` #`, or opening with `[`, `-`, a quote or another YAML indicator, is
+  quoted by every built-in template instead of producing `invalid_frontmatter` or a truncated title.
+- The built-in single-kind template writes the opening status under the configured `status_field:`
+  rather than always under `status:`.
+- The README tour and [docs/agents.md](docs/agents.md) describe what `docdag new --supersedes` has done
+  since v0.9.0: a record that opens `proposed` leaves the one it replaces untouched until it is
+  accepted.
+
 ## [0.9.0] - 2026-12-02
 
 v0.9.0 closes the gaps a strategy review of DocDag found up to its second chapter. `--at <rev>`
@@ -776,6 +818,7 @@ unless the flag is given.
 
 First release. See the [GitHub release](https://github.com/Kaikei-e/DocDag/releases/tag/v0.1.0).
 
+[0.10.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.10.0
 [0.9.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.9.0
 [0.8.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.8.0
 [0.7.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.7.0

@@ -45,7 +45,7 @@ Follow these ordered checklists when working in a repository with a DocDag corpu
 
 1. **Check active records & frontmatter schema**: Run `docdag query --binding --fields id,title,status` and `docdag stats --fields`. Do not run `head`/`sed` on sample files to guess frontmatter keys.
 2. **Read-before-linking gate (mandatory)**: Before writing any ID into `depends-on`, `supersedes`, or any other typed edge — and for every existing record you will touch — run `docdag context <id>` (plus `--section <heading>` when needed) and read its actual Decision and constraints. **A title in `query --binding` is a proxy, never proof of what a decision requires or forbids.**
-3. **Scaffold & write without renumbering**: Run `docdag new "<title>" [--supersedes <ref>] [--depends-on <ref>]` (on multi-kind corpora, pass `--kind <kind>` and `--id <id>` when required), fill required sections and commented stubs, and state the concrete relationship to every linked ID in Context/Decision so body and edges agree.
+3. **Scaffold & write without renumbering**: Run `docdag new "<title>" [--supersedes <ref>] [--depends-on <ref>]` (on multi-kind corpora, pass `--kind <kind>` and `--id <id>` when required), fill the body's required sections, and state the concrete relationship to every linked ID in Context/Decision so body and edges agree. The title, the date and every requested edge are `new`'s to write: a requested edge missing from the new file is an **error, never a blank to fill in by hand**. When `new` exits `3` it wrote nothing and names the field the corpus's `template:` lacks (such as `{{ .EdgeBlock }}`): add it there and run the command again. A commented stub (`# supersedes:`) only offers an edge you did not request.
 4. **Verify (prove it works)**: Run `docdag validate --touching <path>` and fix every finding. Before committing or opening a PR, run `docdag diff origin/main` to confirm the exact edge, status, and binding-count delta.
 
 Never edit a document's identifier or renumber files: identity comes from the file's digit run or kind pattern, so renaming silently rewrites the graph.
@@ -65,7 +65,7 @@ Never edit a document's identifier or renumber files: identity comes from the fi
 
 `docdag context <ref>` accepts either an ID (`0001`, `ADR-1`, `UZ-V-001`) or a managed file path (`docs/adr/0001-use-postgres.md`, `spec/clauses/UZ-V-001.md`). It prints the record, any resolved successor, normative neighbors, suppressed conflicts, retractions, and typed-edge neighbors. Without `--section`, it extracts a Decision excerpt (falling back across `Decision Outcome`, localized headings, and lead paragraphs for spec clauses). With explicit `--section <heading>`, `<ref>`'s section is **never dropped** — neighbor excerpts are dropped first, and if `<ref>` still exceeds `--budget` (default `2000`, counted as 1 width unit per narrow/ASCII rune and 2 per wide/CJK rune, 4 units per token; pass `--budget 0` for unbounded), it is truncated at a line boundary with a `--budget 0` marker (and `"truncated": true` in JSON), while keeping neighbors to their first paragraph. Other useful flags: `--depth 2`, `--edge <type>`, `--all` (include non-binding nodes), `--budget 600`, `--format md|json`.
 
-`docdag query` accepts `--fields <cols>` for tab-separated columns (`-` for unwritten keys, comma-joined lists), `--format json` for all projections and declared fields (`--envelope` wraps results in a versioned object), and repeatable `--where <key>=<op>:<value>` filters (ANDed; ops `eq`, `not`, `contains`, `not_contains`, `subset_of`).
+`docdag query` without a reference lists the binding set, exactly as `docdag query --binding` does; `--ancestors`, `--descendants`, `--edge` and `--include-refs` need a reference. It accepts `--fields <cols>` for tab-separated columns (`-` for unwritten keys, comma-joined lists), `--format json` for all projections and declared fields (`--envelope` wraps results in a versioned object), and repeatable `--where <key>=<op>:<value>` filters (ANDed; ops `eq`, `not`, `contains`, `not_contains`, `subset_of`).
 
 ## Vocabulary
 
@@ -95,7 +95,7 @@ docs/decisions/0001-serve-images.md:3: ERROR status_drift 0001: has inbound supe
 
 ## Setup
 
-Install `docdag` (`go install github.com/Kaikei-e/DocDag/cmd/docdag@v0.9.0`) and allow it in `.claude/settings.json`:
+Install `docdag` (`go install github.com/Kaikei-e/DocDag/cmd/docdag@v0.10.0`) and allow it in `.claude/settings.json`:
 
 ```json
 {

@@ -1289,16 +1289,80 @@ against a `MUST` or a `MUST_NOT`: a strict rule's consequence follows without ex
 ## filename and template
 
 Set `template: <path>` to replace the document template `docdag new` uses, and `filename:` to change
-what it names the result — the template must carry `{id}`, may carry `{slug}`, and may not carry a
+what it names the result — the file name must carry `{id}`, may carry `{slug}`, and may not carry a
 path separator.
 
+`{slug}` is the title in lower case with everything but letters and digits turned into hyphens. A
+single-kind corpus reads only `NNNN.md` and `NNNN-kebab-title.md` as documents, in ASCII letters,
+digits and hyphens, so `new` refuses a title such as `接続プール` under the default file name rather
+than write a file no other command would find. `filename: "{id}.md"` takes any title.
+
 A kind that declares an `id:` pattern — or a single-kind corpus declaring top-level `id:` — names
-its files after the identifier instead, and ignores the template: the pattern is the canonical
+its files after the identifier instead, and ignores `filename:`: the pattern is the canonical
 spelling, and a file name whose stem the pattern accepts is what the reader turns back into identity,
 so a slug beside it would leave the name and the identity disagreeing. An identifier carrying a
 slash — `conform/uz-v-001` — is one no file name can hold, so its last segment names the file
 (`uz-v-001.md`) and the frontmatter `id:` carries the whole of it. A kind (or single-kind corpus)
 that declares no `id:` keeps the digit-run identity, and with it the `filename:` template.
+
+### Template fields
+
+The file `template:` names is a Go [text/template](https://pkg.go.dev/text/template). `docdag new`
+writes nothing into it on its own: a value reaches the document only where the template carries its
+field. A field named `Block` is a finished YAML fragment that ends its own last line, and is empty
+where there is nothing to say, so the text after it follows on the same line.
+
+| Field | What it writes |
+| --- | --- |
+| `{{ .ID }}` | the new document's identifier, such as `0007` or `UZ-V-007` |
+| `{{ .Kind }}` | the kind `--kind` named, empty on a corpus that declares no kinds |
+| `{{ .Title }}` | the title exactly as it was given, for the heading and the body |
+| `{{ .Status }}` | the opening status: the first word of `status_values` (the kind's own where it has one), `proposed` where a single-kind corpus declares none, empty where a kind declares none |
+| `{{ .Date }}` | today, as `YYYY-MM-DD` |
+| `{{ .TitleBlock }}` | the `title:` line, double-quoted where YAML would read the bare title as something else |
+| `{{ .IdentityBlock }}` | the `id:` line where the corpus or the kind declares an `id:` pattern, empty where the file name carries the identifier |
+| `{{ .StatusBlock }}` | the opening status under the configured `status_field:`, empty where there is no status |
+| `{{ .FieldBlock }}` | a commented stub for each entry of `fields:` that is required or has a `one_of:` |
+| `{{ .EdgeBlock }}` | every edge the flags requested, attributes included, then `retracts:`; with `--kind`, also a commented stub for each other edge the kind may declare |
+
+A complete template:
+
+```markdown
+---
+{{ .IdentityBlock }}{{ .TitleBlock }}{{ .StatusBlock }}date: {{ .Date }}
+{{ .FieldBlock }}{{ .EdgeBlock }}---
+
+# {{ .ID }}: {{ .Title }}
+
+## Context and Problem Statement
+
+<What forces this decision, and what does it rest on?>
+
+## Decision Outcome
+
+<What was decided, in one sentence.>
+```
+
+`docdag new "Pool: one per process" --depends-on 0002` fills it in as:
+
+```markdown
+---
+title: "Pool: one per process"
+status: proposed
+date: 2026-09-02
+depends-on:
+  - "0002"
+---
+
+# 0003: Pool: one per process
+
+## Context and Problem Statement
+```
+
+Write `{{ .TitleBlock }}`, or `title: {{ printf "%q" .Title }}`, rather than `title: {{ .Title }}`: a
+bare title that holds a `: ` or a ` #`, or opens with `[`, `-` or a quote, is not the YAML it looks
+like. `new` reads the rendered document back before it writes anything, and refuses one that lost
+what was asked for — see [commands.md](commands.md#what-new-checks-before-it-writes).
 
 ## Structural escalation
 

@@ -216,9 +216,12 @@ intent of a rule readable after the rule is rewritten — see
 
 ## Writing a record
 
-`docdag new "<title>" --supersedes <ref>` writes the new document and rewrites the superseded one's
-status in a single pass — see [commands.md](commands.md#new) for the plan, `--dry-run` and the
-identifier rules.
+`docdag new "<title>" --supersedes <ref>` writes the new document, and rewrites the superseded one's
+status in the same pass when the new document opens in a binding status; one that opens `proposed`
+leaves it alone until it is accepted — see [commands.md](commands.md#new) for the plan, `--dry-run`
+and the identifier rules. The frontmatter it writes is complete. When a corpus's own `template:` leaves out a
+requested edge, `new` exits 3, writes nothing and names the field the template lacks: the template is
+what needs the edit, and an edge typed in by hand hides that from the next record.
 
 ## The plugin (Claude Code and Antigravity)
 

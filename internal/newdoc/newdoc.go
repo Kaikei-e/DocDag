@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/Kaikei-e/DocDag/config"
+	"github.com/Kaikei-e/DocDag/internal/graph"
 	"github.com/Kaikei-e/DocDag/internal/parse"
 	"github.com/Kaikei-e/DocDag/model"
 )
@@ -29,13 +31,15 @@ import (
 // value, malformed retraction, or missing required --id.
 var ErrInvalidInput = errors.New("docdag: invalid creation input")
 
-// DefaultTemplate is the built-in minimal MADR document template.
-const DefaultTemplate = `---
-{{ .IdentityBlock }}title: {{ .Title }}
-status: {{ .Status }}
-date: {{ .Date }}
+// singleKindHeader is the frontmatter of every built-in template of a corpus
+// that declares no kinds.
+const singleKindHeader = `---
+{{ .IdentityBlock }}{{ .TitleBlock }}{{ .StatusBlock }}date: {{ .Date }}
 {{ .EdgeBlock }}---
+`
 
+// DefaultTemplate is the built-in minimal MADR document template.
+const DefaultTemplate = singleKindHeader + `
 # {{ .Title }}
 
 ## Context and Problem Statement
@@ -57,8 +61,7 @@ date: {{ .Date }}
 // opinion about it.
 const KindTemplate = `---
 {{ .IdentityBlock }}kind: {{ .Kind }}
-title: {{ .Title }}
-{{ .StatusBlock }}date: {{ .Date }}
+{{ .TitleBlock }}{{ .StatusBlock }}date: {{ .Date }}
 {{ .FieldBlock }}{{ .EdgeBlock }}---
 
 # {{ .Title }}
@@ -164,7 +167,7 @@ func ParseRetractFlag(raw string) (Retraction, error) {
 // TemplateData is the value applied to the document template. Every field
 // named Block is a preformatted YAML fragment, possibly empty, so templates
 // never have to build lists or decide whether a key belongs in the block at
-// all; the rest are plain values.
+// all; the rest are plain values. TitleBlock is one of them, derived from Title.
 type TemplateData struct {
 	ID            model.ID
 	Kind          string
@@ -175,6 +178,32 @@ type TemplateData struct {
 	StatusBlock   string
 	FieldBlock    string
 	EdgeBlock     string
+}
+
+// TitleBlock renders the title key as a YAML fragment that reads back as Title.
+// Title itself stays the text as it was given, which is what a heading wants
+// and what frontmatter cannot always take: `a: b` is a mapping there.
+func (d TemplateData) TitleBlock() string {
+	return fmt.Sprintf("%s: %s\n", config.KeyTitle, titleScalar(d.Title))
+}
+
+// yamlIndicators are the characters YAML gives a meaning of their own at the
+// start of a scalar.
+const yamlIndicators = "-?:,[]{}#&*!|>'\"%@`"
+
+// titleScalar writes a title bare where the engine's own parser reads the bare
+// text back unchanged, and double-quoted otherwise. A title opening with an
+// indicator is quoted even where that parser would let it through: other tools
+// read the file too, and need not be as lenient.
+func titleScalar(title string) string {
+	if title == "" || strings.ContainsRune(yamlIndicators, rune(title[0])) {
+		return yamlDoubleQuote(title)
+	}
+	fm, err := parse.UnmarshalFrontmatter([]byte(config.KeyTitle + ": " + title + "\n"))
+	if read, _ := parse.Attr(fm, config.KeyTitle); err != nil || read != title {
+		return yamlDoubleQuote(title)
+	}
+	return title
 }
 
 // NextID returns the first free identifier after the highest one in the corpus.
@@ -276,7 +305,7 @@ func LoadTemplate(cfg config.Config) (string, error) {
 		return string(src), nil
 	}
 	if spec, ok := cfg.KindSections(""); ok && len(spec.Required) > 0 {
-		return singleKindTemplateHeader(cfg) + "\n# {{ .Title }}\n" + sectionsSkeleton(spec), nil
+		return singleKindHeader + "\n# {{ .Title }}\n" + sectionsSkeleton(spec), nil
 	}
 	return DefaultTemplate, nil
 }
@@ -294,12 +323,6 @@ func LoadKindTemplate(cfg config.Config, kind string) (string, error) {
 		return KindTemplate + sectionsSkeleton(spec), nil
 	}
 	return KindTemplate, nil
-}
-
-func singleKindTemplateHeader(cfg config.Config) string {
-	return "---\n{{ .IdentityBlock }}title: {{ .Title }}\n" +
-		cfg.EffectiveStatus() + ": {{ .Status }}\n" +
-		"date: {{ .Date }}\n{{ .EdgeBlock }}---\n"
 }
 
 func sectionsSkeleton(spec config.SectionsSpec) string {
@@ -823,6 +846,169 @@ func Render(tmpl string, data TemplateData) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// loss is one thing a rendered document does not say when it is read back, and
+// the template text that would have said it. A loss that refuses would put a
+// document in the corpus the request did not describe; any other is a blank the
+// author can still fill in.
+type loss struct {
+	what      string
+	directive string
+	refuses   bool
+}
+
+func (l loss) String() string {
+	return fmt.Sprintf("%s (write %s)", l.what, l.directive)
+}
+
+// The template text that carries each value a document can lose.
+const (
+	identityDirective = config.KeyID + ": {{ .ID }}"
+	titleDirective    = "{{ .TitleBlock }}"
+	statusDirective   = "{{ .StatusBlock }}"
+	dateDirective     = config.KeyDate + ": {{ .Date }}"
+	edgeDirective     = "{{ .EdgeBlock }}"
+)
+
+// readBack reads a rendered document the way every later command will read it
+// off the disk, and holds it to the request it was rendered from. A template is
+// free text, so nothing else ties the two together: one that never writes
+// .EdgeBlock renders a document that declares nothing, and a predecessor
+// rewritten for its sake leaves the binding set with nobody in its place. The
+// warnings are the losses that leave the graph alone.
+func readBack(cfg config.Config, tmpl string, data TemplateData, resolved resolvedRelations, path string, content []byte) ([]string, error) {
+	doc := parse.Source(path, content, cfg, data.Kind)
+	if data.Kind == "" && cfg.ID == "" && (!doc.MatchesPattern || doc.ID != data.ID) {
+		return nil, unreadableName(cfg, data, filepath.Base(path))
+	}
+	source := "the built-in template"
+	if cfg.Template != "" {
+		source = "template " + cfg.Template
+	}
+	plain, err := underPlainTitle(cfg, tmpl, data, path)
+	if err != nil {
+		return nil, err
+	}
+	if doc.Err != nil {
+		advice := ""
+		if plain.Err == nil {
+			advice = fmt.Sprintf("; the title %q needs quoting there: write %s in place of its %s: line", data.Title, titleDirective, config.KeyTitle)
+		}
+		return nil, fmt.Errorf("%s renders frontmatter that does not parse: %w%s; nothing was written: %w",
+			source, doc.Err, advice, model.ErrInvalidConfig)
+	}
+
+	var losses []loss
+	if doc.ID != data.ID {
+		losses = append(losses, loss{what: "identifier " + data.ID.String(), directive: identityDirective, refuses: true})
+		// The rest is read under the identifier the document was meant to have.
+		doc.ID = data.ID
+	}
+	g := graph.Build([]*parse.Document{doc}, cfg)
+	n := g.Nodes[data.ID]
+	if relations := lostRelations(cfg, g, doc, resolved); len(relations) > 0 {
+		losses = append(losses, loss{what: strings.Join(relations, ", "), directive: edgeDirective, refuses: true})
+	}
+	if data.Status != "" && !strings.EqualFold(n.Status, data.Status) {
+		losses = append(losses, loss{
+			what:      fmt.Sprintf("opening status %q, the document says %q", data.Status, n.Status),
+			directive: statusDirective,
+			// Whether a predecessor is rewritten was decided on the opening
+			// status, so a supersession cannot go ahead under another one.
+			refuses: len(resolved.byEdge[config.EdgeSupersedes.String()]) > 0,
+		})
+	}
+	if !sameTitle(n.Title, data.Title) {
+		title := loss{what: fmt.Sprintf("title %q", data.Title), directive: titleDirective}
+		if read, _ := parse.Attr(plain.Frontmatter, config.KeyTitle); read == plainTitle {
+			title.what += fmt.Sprintf(", YAML reads %q", n.Title)
+			title.refuses = true
+		}
+		losses = append(losses, title)
+	}
+	// A corpus may keep the day under a key of its own or in the body, where
+	// the engine does not read it but the template did not lose it either.
+	if n.Date != data.Date && (n.Date != "" || !bytes.Contains(content, []byte(data.Date))) {
+		losses = append(losses, loss{what: "date " + data.Date, directive: dateDirective})
+	}
+
+	lines := make([]string, 0, len(losses))
+	for _, l := range losses {
+		lines = append(lines, l.String())
+	}
+	if slices.ContainsFunc(losses, func(l loss) bool { return l.refuses }) {
+		return nil, fmt.Errorf("%s drops from the frontmatter: %s; nothing was written: %w",
+			source, strings.Join(lines, "; "), model.ErrInvalidConfig)
+	}
+	for i, line := range lines {
+		lines[i] = source + " drops from the frontmatter: " + line
+	}
+	return lines, nil
+}
+
+// plainTitle is a title no YAML reader could take for anything else.
+const plainTitle = "probe"
+
+// underPlainTitle reads the document the same template renders for plainTitle,
+// which tells a title the template mishandles from one it never writes.
+func underPlainTitle(cfg config.Config, tmpl string, data TemplateData, path string) (*parse.Document, error) {
+	data.Title = plainTitle
+	content, err := Render(tmpl, data)
+	if err != nil {
+		return nil, err
+	}
+	return parse.Source(path, content, cfg, data.Kind), nil
+}
+
+// unreadableName reports a file name discovery would pass over, which would
+// leave the new document out of the graph and its identifier free to be handed
+// out again. The title is at fault where a plain one would have been read, and
+// the filename: template where none would.
+func unreadableName(cfg config.Config, data TemplateData, name string) error {
+	if cfg.Normalizer().MatchesFilename(Filename(cfg, data.ID, plainTitle)) {
+		return fmt.Errorf("title %q names the file %s, which is not read as a document: "+
+			"only ASCII letters, digits and hyphens may follow the identifier; "+
+			"pass an ASCII title and edit it in the created file, or configure filename: \"{id}.md\"; nothing was written: %w",
+			data.Title, name, ErrInvalidInput)
+	}
+	return fmt.Errorf("filename %q names the file %s, which is not read as a document: "+
+		"want NNNN.md or NNNN-kebab-title.md, 3 to 6 digits; nothing was written: %w",
+		cfg.FilenameTemplate(), name, model.ErrInvalidConfig)
+}
+
+// lostRelations names every requested edge, edge attribute and retraction the
+// document does not declare, spelled the way the flags take them.
+func lostRelations(cfg config.Config, g *model.Graph, doc *parse.Document, resolved resolvedRelations) []string {
+	var lost []string
+	for _, spec := range cfg.Edges {
+		for _, entry := range resolved.byEdge[spec.Name] {
+			from, to := doc.ID, entry.id
+			if spec.Direction == config.DirectionReverse {
+				from, to = to, from
+			}
+			at := slices.IndexFunc(g.Edges, func(e model.Edge) bool {
+				return e.Type.String() == spec.Name && e.From == from && e.To == to
+			})
+			if at < 0 {
+				lost = append(lost, fmt.Sprintf("%s %s", spec.Name, entry.id))
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(entry.attrs)) {
+				if g.Edges[at].Attrs[name] != entry.attrs[name] {
+					lost = append(lost, fmt.Sprintf("%s@%s.%s=%s", spec.Name, entry.id, name, entry.attrs[name]))
+				}
+			}
+		}
+	}
+	written, _ := doc.Frontmatter[config.KeyRetracts].([]any)
+	for _, r := range resolved.retracts {
+		want := map[string]any{"from": r.from.String(), "edge": r.edge, "to": r.to.String()}
+		if !slices.ContainsFunc(written, func(item any) bool { return reflect.DeepEqual(item, want) }) {
+			lost = append(lost, fmt.Sprintf("%s %s,%s,%s", config.KeyRetracts, r.from, r.edge, r.to))
+		}
+	}
+	return lost
+}
+
 // RewriteStatus replaces only the status value in a document's frontmatter and
 // leaves every other byte, body included, untouched. It reads the block with
 // the engine's own parser, so what `new` rewrites is exactly what `validate`
@@ -979,13 +1165,15 @@ func RewriteStatusFile(path, field, status string) error {
 // Plan is the document Create would write and the status rewrites it would
 // apply, all computed without touching the disk. An Exists plan names a
 // document the corpus already holds under the requested identifier and title:
-// there is nothing left to write.
+// there is nothing left to write. Warnings name what the template left for the
+// author to fill in.
 type Plan struct {
 	ID       model.ID
 	Path     string
 	Content  []byte
 	Rewrites []Rewrite
 	Exists   bool
+	Warnings []string
 }
 
 // NewPlan computes what creating the requested document takes. Every rewrite
@@ -1024,7 +1212,7 @@ func NewPlan(g *model.Graph, cfg config.Config, req Request) (Plan, error) {
 	}
 	dateText := date.Format(DateLayout)
 	status := openingStatus(cfg, req.Kind)
-	doc, err := Render(tmpl, TemplateData{
+	data := TemplateData{
 		ID:            id,
 		Kind:          req.Kind,
 		Title:         req.Title,
@@ -1034,16 +1222,23 @@ func NewPlan(g *model.Graph, cfg config.Config, req Request) (Plan, error) {
 		StatusBlock:   statusBlock(cfg, req.Kind, status),
 		FieldBlock:    FieldBlock(cfg, req.Kind),
 		EdgeBlock:     edges,
-	})
+	}
+	doc, err := Render(tmpl, data)
+	if err != nil {
+		return Plan{}, err
+	}
+	path := filepath.Join(documentsDir(cfg, req.Kind), KindFilename(cfg, req.Kind, id, req.Title))
+	warnings, err := readBack(cfg, tmpl, data, resolved, path, doc)
 	if err != nil {
 		return Plan{}, err
 	}
 
 	plan := Plan{
 		ID:       id,
-		Path:     filepath.Join(documentsDir(cfg, req.Kind), KindFilename(cfg, req.Kind, id, req.Title)),
+		Path:     path,
 		Content:  doc,
 		Rewrites: []Rewrite{},
+		Warnings: warnings,
 	}
 	// ADR 0009: only a successor opening in a binding status replaces its
 	// predecessors; non-binding openings leave predecessors intact until

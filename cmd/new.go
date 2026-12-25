@@ -41,7 +41,10 @@ func newNewCmd() *cobra.Command {
 			"--depends-on are shorthands), --edge-attr for edge attributes, and --retract\n" +
 			"for retracts: entries. On a multi-kind corpus pass --kind, and pass --id\n" +
 			"whenever the corpus or kind declares a custom id pattern. Pass --fixture <rule>\n" +
-			"instead of a title to scaffold lint test fixtures for a configured rule.",
+			"instead of a title to scaffold lint test fixtures for a configured rule.\n\n" +
+			"The document is read back before it is written: a template: that drops a\n" +
+			"requested edge, retraction or identifier exits 3 and writes nothing, and one that\n" +
+			"drops only the title or the date is a warning on stderr.",
 		Example: "  docdag new \"Use connection pooling\"\n" +
 			"  docdag new \"Move thumbnails to object storage\" --supersedes 0002 --depends-on 0001\n" +
 			"  docdag new \"Replace clause\" --kind clause --id UZ-V-007 --edge supersedes=UZ-V-001 --edge-attr supersedes.reason=conflict\n" +
@@ -193,6 +196,9 @@ func runNew(cmd *cobra.Command, args []string) error {
 	plan, err := newdoc.NewPlan(g, cfg, req)
 	if err != nil {
 		return creationErr(err)
+	}
+	for _, warning := range plan.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 	}
 	out := cmd.OutOrStdout()
 

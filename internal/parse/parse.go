@@ -329,25 +329,7 @@ func recordKeyLine(lines map[string]int, value *ast.MappingValueNode) {
 // filename stem) when cfg.ID is set. A frontmatter decode failure is recorded
 // on the returned document rather than returned, so later checks still run.
 func File(path string, cfg config.Config) (*Document, error) {
-	doc, err := readDocument(path)
-	if err != nil {
-		return nil, err
-	}
-	norm := cfg.Normalizer()
-	if cfg.ID != "" {
-		doc.Identity = declaredIdentity(doc)
-		if id, ok := norm.Normalize(doc.Identity); ok && id != "" {
-			doc.ID = id
-			doc.MatchesPattern = true
-		}
-		return doc, nil
-	}
-	doc.MatchesPattern = norm.MatchesFilename(doc.Name)
-	doc.Identity = doc.Name
-	if id, ok := norm.Normalize(doc.Name); ok {
-		doc.ID = id
-	}
-	return doc, nil
+	return KindFile(path, cfg, "")
 }
 
 // KindFile parses one Markdown file as a document of the named kind: the
@@ -355,22 +337,45 @@ func File(path string, cfg config.Config) (*Document, error) {
 // the file name's stem otherwise. A file that yields neither is a document
 // without an identity, which CheckDocuments reports rather than skips.
 func KindFile(path string, cfg config.Config, kind string) (*Document, error) {
-	doc, err := readDocument(path)
+	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read document %s: %w", path, err)
 	}
-	doc.Kind = kind
-	// A kind names a directory of its own, so membership of that directory is
-	// what makes a file one of its documents. There is no file-name pattern to
-	// fall short of, and a file that yields no identity is reported rather than
-	// passed over in silence.
-	doc.MatchesPattern = true
-	norm := cfg.KindNormalizer(kind)
-	doc.Identity = declaredIdentity(doc)
-	if id, ok := norm.Normalize(doc.Identity); ok {
-		doc.ID = id
+	return Source(path, src, cfg, kind), nil
+}
+
+// Source parses src as the document the corpus would read at path: under the
+// named kind's identity rules, or the single-kind ones when kind is empty. It
+// is how a document that is not on disk yet is read the way it will be.
+func Source(path string, src []byte, cfg config.Config, kind string) *Document {
+	doc := readDocument(path, src)
+	switch {
+	case kind != "":
+		doc.Kind = kind
+		// A kind names a directory of its own, so membership of that directory
+		// is what makes a file one of its documents. There is no file-name
+		// pattern to fall short of, and a file that yields no identity is
+		// reported rather than passed over in silence.
+		doc.MatchesPattern = true
+		doc.Identity = declaredIdentity(doc)
+		if id, ok := cfg.KindNormalizer(kind).Normalize(doc.Identity); ok {
+			doc.ID = id
+		}
+	case cfg.ID != "":
+		doc.Identity = declaredIdentity(doc)
+		if id, ok := cfg.Normalizer().Normalize(doc.Identity); ok && id != "" {
+			doc.ID = id
+			doc.MatchesPattern = true
+		}
+	default:
+		norm := cfg.Normalizer()
+		doc.MatchesPattern = norm.MatchesFilename(doc.Name)
+		doc.Identity = doc.Name
+		if id, ok := norm.Normalize(doc.Name); ok {
+			doc.ID = id
+		}
 	}
-	return doc, nil
+	return doc
 }
 
 func declaredIdentity(doc *Document) string {
@@ -380,14 +385,10 @@ func declaredIdentity(doc *Document) string {
 	return strings.TrimSuffix(doc.Name, markdownExt)
 }
 
-// readDocument reads one Markdown file into a document: the frontmatter split
+// readDocument reads one Markdown source into a document: the frontmatter split
 // from the body, decoded, and located. It settles everything but identity,
 // which is the one thing the kinds disagree about.
-func readDocument(path string) (*Document, error) {
-	src, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read document %s: %w", path, err)
-	}
+func readDocument(path string, src []byte) *Document {
 	doc := &Document{Path: path, Name: filepath.Base(path)}
 
 	frontmatter, body, ok := SplitFrontmatter(src)
@@ -396,7 +397,7 @@ func readDocument(path string) (*Document, error) {
 	// line without re-walking the block.
 	doc.BodyLine = 1 + bytes.Count(src[:len(src)-len(body)], []byte("\n"))
 	if !ok {
-		return doc, nil
+		return doc
 	}
 	doc.HasFrontmatter = true
 	// The block always opens the file, so its first line is the line after the
@@ -407,14 +408,14 @@ func readDocument(path string) (*Document, error) {
 		var fe *FrontmatterError
 		errors.As(err, &fe)
 		doc.Err = fe.offsetBy(doc.FrontmatterLine)
-		return doc, nil
+		return doc
 	}
 	doc.Frontmatter = fm
 	doc.KeyLines = make(map[string]int, len(fm))
 	for key, line := range KeyLines(frontmatter) {
 		doc.KeyLines[key] = doc.FrontmatterLine + line
 	}
-	return doc, nil
+	return doc
 }
 
 // Localize rewrites document paths the way a caller would type them: forward
