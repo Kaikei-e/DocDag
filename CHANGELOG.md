@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
+v0.10.0 stops a document template from silently dropping what `docdag new` was asked to write. A
+`template:` is free text, so one that never wrote `{{ .EdgeBlock }}` used to lose a requested
+`--supersedes` or `--depends-on` and still exit `0`; the rendered document is now read back before
+anything is written, and one that lost an edge is refused. `docdag query` answers without a
+reference. Three behaviours change (see **Changed**), and the first can turn a run that used to
+exit `0` into exit `3`: a corpus whose own `template:` predates this release should be tried once
+with `docdag new "Probe" --depends-on <ref> --dry-run`, which names any field the template lacks.
+No configuration key changes, and there are no new dependencies.
+
 ### Added
 
 - `{{ .TitleBlock }}` in a document template writes the `title:` line, quoted where YAML needs it.
@@ -807,6 +818,7 @@ unless the flag is given.
 
 First release. See the [GitHub release](https://github.com/Kaikei-e/DocDag/releases/tag/v0.1.0).
 
+[0.10.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.10.0
 [0.9.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.9.0
 [0.8.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.8.0
 [0.7.0]: https://github.com/Kaikei-e/DocDag/releases/tag/v0.7.0
